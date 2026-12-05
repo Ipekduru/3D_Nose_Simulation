@@ -109,6 +109,7 @@ def main(args):
             row["fren"] = BRAKE[int(nr.get("nose_brake", 0))] if "nose_brake" in nr else "atlandı (çapraz yok)"
             sb = [float(nr[k]) for k in nr if k.startswith("sil_before_")]
             sa = [float(nr[k]) for k in nr if k.startswith("sil_after_")]
+            row["uç_mm"] = f"{float(nr['nose_tip_mm']):.1f}" if "nose_tip_mm" in nr else "-"
             row["siluet_px"] = f"{np.mean(sb):.0f}→{np.mean(sa):.0f}" if sb and sa else "-"
             row["süre_s"] = f"{t1 - t0:.1f}+{t2 - t1:.1f}+{t3 - t2:.1f}"
             row["sonuç"] = "OK" if reg["anchors"] else "bölge yok"

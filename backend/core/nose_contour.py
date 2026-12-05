@@ -233,7 +233,8 @@ W_SIL = 1.0
 W_FRONT = 1.0
 W_SIL_LAP = 300.0
 W_SIL_MAG = 1.0
-MAX_MOVE_MM = 20.0     # güvenlik freni: bundan fazla oynatma şüpheli
+MAX_TIP_MM = 11.0      # güvenlik freni: burun ucu bundan fazla oynarsa şüpheli (test: normal ~7, karışık arka plan ~14)
+MAX_MOVE_MM = 35.0     # güvenlik freni: herhangi bir köşe bundan fazla oynarsa kesin bozulma
 NO_GAIN_RATIO = 0.9    # güvenlik freni: siluet hatası en az %10 azalmalı
 
 
@@ -320,7 +321,8 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
     pairs = _edge_pairs(faces)
 
     head = np.where(lab == head_lab)[0]
-    tip = verts[head[np.argmax(verts[head, 2])]]
+    tip_i = head[np.argmax(verts[head, 2])]
+    tip = verts[tip_i]
     center = tip + np.array([0, 0.005, -0.015], np.float32)
     dist = np.linalg.norm(verts - center, axis=1)
     region = np.where((dist < SIL_REGION_MM / 1000) & (lab == head_lab))[0]
@@ -411,7 +413,7 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
     reason = 0
     if not np.isfinite(out).all():
         reason = 1                                   # sayısal bozulma
-    elif disp.max() > MAX_MOVE_MM:
+    elif disp[tip_i] > MAX_TIP_MM or disp.max() > MAX_MOVE_MM:
         reason = 2                                   # burun aşırı oynadı (yanlış kenara yapışma)
     elif not before or not after or np.mean(after) > NO_GAIN_RATIO * np.mean(before):
         reason = 3                                   # kenara yaklaşamadı (kenar bulunamadı / karışık arka plan)
@@ -419,4 +421,4 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
         print(f"[nose_contour] güvenlik freni ({reason}): burun değiştirilmedi")
         out = verts.copy()
     return {"verts": out, "nose_region": region, "nose_max_mm": np.float32(disp.max()),
-            "nose_mean_mm": np.float32(disp[region].mean()), "nose_brake": np.int8(reason), **diag}
+            "nose_mean_mm": np.float32(disp[region].mean()), "nose_brake": np.int8(reason), "nose_tip_mm": np.float32(disp[tip_i]), **diag}
