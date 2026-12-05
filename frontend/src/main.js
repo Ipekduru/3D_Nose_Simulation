@@ -3,7 +3,7 @@
 import { reconstruct, getJSON } from './api.js';
 import { createUpload } from './upload/upload.js';
 import { createViewer } from './viewer/viewer.js';
-import { TOOLS, applyTools } from './tools/tools.js';
+import { TOOLS, applyTools, personalize } from './tools/tools.js';
 import { state, setValue, undo, reset, setJob, onChange } from './state.js';
 import { createCompare } from './compare/compare.js';
 import { downloadEditsJSON, downloadGLB } from './export/export.js';
@@ -80,7 +80,7 @@ async function showJob(job) {
   await viewer.load(job.glb_url, regions.anchors);
   basePositions = viewer.getMesh()?.geometry.attributes.position.array.slice() ?? null;
   hasModel = true;
-  setJob(job, regions);
+  setJob(job, personalize(basePositions, regions));   // kemer kişinin kendi burnuna göre
   showScreen('editor');
   setCompare(narrow() ? 'curtain' : 'split');
   goView('front', 'right');

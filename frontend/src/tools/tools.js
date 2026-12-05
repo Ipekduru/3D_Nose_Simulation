@@ -31,6 +31,102 @@ export const TOOLS = [
 const MM = 0.001;
 const DEG = Math.PI / 180;
 
+// Kemer kişiye göre (personalize): build_regions.py ile aynı yanal geçiş
+const HUMP_MIN_MM = 0.5;          // bundan küçük kemer yok sayılır → şablondaki genel sırt bölgesi
+const HUMP_SMOOTH_MM = 2.5;       // profil yumuşatma (Gauss σ)
+const HUMP_TAPER_MM = 3.0;        // kök ve uç üstü uçlarında sıfıra iniş
+const DORSUM_CORE_X = 4.0, DORSUM_EDGE_X = 9.0;
+
+const smoothstep = (e0, e1, x) => {
+  const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+};
+const lerpTable = (xs, ys, x) => {   // xs artan; uçlarda sabit
+  if (x <= xs[0]) return ys[0];
+  for (let k = 1; k < xs.length; k++) {
+    if (x <= xs[k]) return xs[k] === xs[k - 1] ? ys[k] : ys[k - 1] + ((x - xs[k - 1]) * (ys[k] - ys[k - 1])) / (xs[k] - xs[k - 1]);
+  }
+  return ys[ys.length - 1];
+};
+
+/**
+ * Kemer aracını kişinin kendi burnuna uyarlar. Model yüklenince BİR KEZ çağrılır, sonucu applyTools'a verilir.
+ * Şablondaki sırt bölgesi kemeri her burunda aynı yerde (kök→uç %40) arar; kemeri daha aşağıda olan
+ * kişide sırtın üstü çöker, asıl kemer kalır → profil dalgalanır. Burada:
+ *  1. Orta çizgi profili kökten uç üstüne çekilen doğruyla karşılaştırılır; doğrunun önünde kalan kısım kemerdir.
+ *  2. Kemer − yönde önce bu fazlalık oranında alınır (kemer en yüksek yerinde tam değer kadar, doğru üstünde 0)
+ *     → profil düzleşir. Değer kemerden büyükse kalanı kemerin tepesine ortalanmış yumuşak çukurla iner.
+ * Kemer HUMP_MIN_MM'den küçükse (düz sırt, şablon) regions aynen döner.
+ * @returns regions kopyası: regions.dorsum (kemere ortalanmış), regions.dorsum_straighten, hump_mm, anchors.dorsum_hump
+ */
+export function personalize(base, regions) {
+  const A = regions?.anchors, R = regions?.regions;
+  if (!base || !A?.radix || !A?.supratip || !A?.tip || !R?.nose_midline || !R?.nose_all) return regions;
+  const yr = A.radix[1], ys = A.supratip[1], yt = A.tip[1];
+  if (!(yr > ys && ys > yt)) return regions;
+
+  const mid = R.nose_midline.indices.map((j) => [base[j * 3 + 1], base[j * 3 + 2]]).sort((a, b) => a[0] - b[0]);
+  const zAt = (y) => lerpTable(mid.map((p) => p[0]), mid.map((p) => p[1]), y);
+  const zr = zAt(yr), zs = zAt(ys);
+
+  // 1) Doğrunun önündeki fazlalık, 0,25 mm adımla; sonra Gauss ile yumuşatılır
+  const N = Math.max(8, Math.ceil((yr - ys) / (0.25 * MM)));
+  const dy = (yr - ys) / N;
+  const yy = [], ex = [];
+  for (let i = 0; i <= N; i++) {
+    const y = ys + i * dy;
+    yy.push(y);
+    ex.push(Math.max(0, zAt(y) - (zs + ((zr - zs) * (y - ys)) / (yr - ys))));
+  }
+  const sig = HUMP_SMOOTH_MM * MM, K = Math.ceil((3 * sig) / dy);
+  const taper = (y) => smoothstep(ys, ys + HUMP_TAPER_MM * MM, y) * smoothstep(yr, yr - HUMP_TAPER_MM * MM, y);
+  const es = ex.map((_, i) => {
+    let s = 0, ws = 0;
+    for (let k = -K; k <= K; k++) {
+      const j = i + k;
+      if (j < 0 || j > N) continue;
+      const w = Math.exp(-0.5 * ((k * dy) / sig) ** 2);
+      s += w * ex[j]; ws += w;
+    }
+    return (s / ws) * taper(yy[i]);
+  });
+  let im = 0;
+  for (let i = 1; i <= N; i++) if (es[i] > es[im]) im = i;
+  const emax = es[im];                                   // şekil: yumuşatılmış profilin tepesi = 1
+  const hmax = Math.max(...ex.map((e, i) => e * taper(yy[i])));   // miktar: ölçülen gerçek kemer yüksekliği
+  if (hmax < HUMP_MIN_MM * MM) return regions;
+
+  const yh = yy[im];
+  const straight = (y) => (y <= ys || y >= yr ? 0 : lerpTable(yy, es, y) / emax);
+  const bell = (y) => (y >= yh ? smoothstep(yr, yh, y) : 1 - smoothstep(yh, yt + 4 * MM, y));
+
+  // 2) Köşe ağırlıkları: nose_all × yanal geçiş × boyuna profil
+  const st = { indices: [], weights: [] }, dor = { indices: [], weights: [] };
+  const all = R.nose_all, cx = A.tip[0];
+  for (let k = 0; k < all.indices.length; k++) {
+    const j = all.indices[k];
+    const x = base[j * 3], y = base[j * 3 + 1];
+    const lat = 1 - smoothstep(DORSUM_CORE_X * MM, DORSUM_EDGE_X * MM, Math.abs(x - cx));
+    const w0 = all.weights[k] * lat;
+    if (w0 <= 0) continue;
+    const a = w0 * straight(y), b = w0 * bell(y);
+    if (a > 1e-4) { st.indices.push(j); st.weights.push(a); }
+    if (b > 1e-4) { dor.indices.push(j); dor.weights.push(b); }
+  }
+  // Kemerin tepesindeki orta çizgi köşesi (ölçek kuralının dayanağı)
+  let best = R.nose_midline.indices[0], bd = Infinity;
+  for (const j of R.nose_midline.indices) {
+    const d = Math.abs(base[j * 3 + 1] - yh);
+    if (d < bd) { bd = d; best = j; }
+  }
+  return {
+    ...regions,
+    hump_mm: hmax / MM,
+    anchors: { ...A, dorsum_hump: [base[best * 3], base[best * 3 + 1], base[best * 3 + 2]] },
+    regions: { ...R, dorsum: dor, dorsum_straighten: st },
+  };
+}
+
 /**
  * Düzenlenmemiş köşe konumlarından düzenlenmiş konumları hesaplar (CONTRACT §6–7).
  * @param {Float32Array} base   orijinal position dizisi (metre, GLB köşe sırası); DEĞİŞTİRİLMEZ
@@ -125,7 +221,16 @@ export function applyTools(base, regions, values) {
   }
 
   shiftZ('radix', values.radix);             // + : kök yükselir (öne çıkar)
-  shiftZ('dorsum', values.dorsal_hump);      // − : kemer azalır (geri), + : artar
+  // Kemer. − : önce kişinin kemeri düzleşir (personalize), kalan değer yumuşak çukurla iner. + : kemer artar
+  const hump = values.dorsal_hump;
+  const hmm = regions.hump_mm ?? 0;
+  if (hump < 0 && hmm > 0 && R.dorsum_straighten) {
+    const a = Math.min(-hump, hmm);
+    shiftZ('dorsum_straighten', -a);
+    shiftZ('dorsum', hump + a);
+  } else {
+    shiftZ('dorsum', hump);
+  }
   shiftZ('supratip', values.supratip && -values.supratip);   // + : çukur derinleşir (geri)
   shiftZ('tip', values.tip_projection);      // + : uç öne çıkar
 

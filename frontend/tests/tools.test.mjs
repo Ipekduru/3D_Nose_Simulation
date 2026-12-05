@@ -4,7 +4,7 @@
 // Önce şablon üretilir: backend/ içinden  py -3.11 -m scripts.build_regions --glb ..\outputs\template
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { TOOLS, applyTools } from '../src/tools/tools.js';
+import { TOOLS, applyTools, personalize } from '../src/tools/tools.js';
 
 const dir = process.argv[2] ?? '../outputs/template';
 const regions = JSON.parse(readFileSync(join(dir, 'regions.json'), 'utf8'));
@@ -122,6 +122,53 @@ for (const pick of ['min', 'max']) {
   const ok = moved === 0 && nan === 0;
   if (!ok) failed++;
   console.log(`${ok ? '✓' : '✗'} Bütün araçlar ${pick}: burun dışında hareket eden ${moved}, geçersiz değer ${nan}`);
+}
+
+// 2b) Kişiye göre kemer: sırtın alt yarısına 2 mm yapay kemer eklenir
+{
+  const A = regions.anchors, R = regions.regions;
+  const flat = personalize(base, regions);
+  const okFlat = flat === regions;
+  if (!okFlat) failed++;
+  console.log(`${okFlat ? '✓' : '✗'} Düz sırtta (şablon) kemer bölgesi değişmiyor`);
+
+  const yc = A.supratip[1] + 0.3 * (A.radix[1] - A.supratip[1]);
+  const b2 = base.slice();
+  R.nose_all.indices.forEach((j, k) => {
+    const x = base[j * 3] - A.tip[0], y = base[j * 3 + 1];
+    b2[j * 3 + 2] += 0.002 * R.nose_all.weights[k] * Math.exp(-0.5 * ((y - yc) / 0.004) ** 2) * Math.exp(-0.5 * (x / 0.005) ** 2);
+  });
+  const reg2 = personalize(b2, regions);
+  const h = reg2.hump_mm ?? 0;
+  const okFound = h > 1.5 && h < 2.1 && Math.abs(reg2.anchors.dorsum_hump[1] - yc) < 0.003;
+  if (!okFound) failed++;
+  console.log(`${okFound ? '✓' : '✗'} Yapay 2 mm kemer bulundu: ${h.toFixed(2)} mm, tepe ${((reg2.anchors.dorsum_hump[1] - yc) * 1000).toFixed(1)} mm uzakta`);
+
+  // Kemer kadar alınınca sırt kökten uç üstüne düz çizgi olmalı
+  const excess = (arr) => {
+    const p = R.nose_midline.indices.map((j) => [arr[j * 3 + 1], arr[j * 3 + 2]])
+      .filter(([y]) => y <= A.radix[1] && y >= A.supratip[1]).sort((a, b) => b[0] - a[0]);
+    const [y0, z0] = p[0], [y1, z1] = p[p.length - 1];
+    return Math.max(...p.map(([y, z]) => z - (z0 + ((z1 - z0) * (y - y0)) / (y1 - y0)))) * 1000;
+  };
+  const o2 = applyTools(b2, reg2, { dorsal_hump: -h });
+  const ex = excess(o2);
+  const okStraight = ex < 0.15;
+  if (!okStraight) failed++;
+  console.log(`${okStraight ? '✓' : '✗'} Kemer −${h.toFixed(2)} → sırtta kalan kemer ${ex.toFixed(2)} mm (öncesi ${excess(b2).toFixed(2)})`);
+
+  const o3 = applyTools(b2, reg2, { dorsal_hump: -3 });
+  const hi = (() => { let best = 0, bd = Infinity; for (let i = 0; i < b2.length; i += 3) { const d = (b2[i] - reg2.anchors.dorsum_hump[0]) ** 2 + (b2[i + 1] - reg2.anchors.dorsum_hump[1]) ** 2 + (b2[i + 2] - reg2.anchors.dorsum_hump[2]) ** 2; if (d < bd) { bd = d; best = i / 3; } } return best; })();
+  const got = (o3[hi * 3 + 2] - b2[hi * 3 + 2]) * 1000;
+  const okScale = Math.abs(got + 3) < 0.05;
+  if (!okScale) failed++;
+  console.log(`${okScale ? '✓' : '✗'} Kemer −3 → kemer tepesi z: ${got.toFixed(3)} mm (beklenen −3)`);
+
+  const inNose = new Set(R.nose_all.indices);
+  let moved = 0;
+  for (let i = 0; i < o3.length; i++) if (!inNose.has(Math.floor(i / 3)) && o3[i] !== b2[i]) moved++;
+  if (moved) failed++;
+  console.log(`${moved ? '✗' : '✓'} Kişiye göre kemer: burun dışında hareket eden ${moved}`);
 }
 
 // 3) Orijinal dizi değişmemeli
