@@ -13,6 +13,14 @@ GEÇİCİ İLK SÜRÜM (A yazdı, B hazır olana kadar akış model üretebilsin
   - Arka plan reddi: düz duvar rengindeki örnekler alınmaz (model kişiden taştığı yer)
   - Alt boyun: ten tonuna uymayan örnek (tişört/yaka) alınmaz
   - Görünmeyen yer (tepe, ense): görünen renkler mesh üzerinde harmonik dolguyla yayılır
+  - Fotoğraf ağırlığındaki cos yumuşak (köşe) normalle: üçgen sınırında renk sıçraması olmaz.
+  - Ön öncelik: ön fotoğrafın iyi gördüğü yerde (yüzün önü, burun sırtı/ucu) çaprazlar kullanılmaz.
+    Üç fotoğraf birebir hizalı olmadığı için ortalama göz/kaşı iki kez basıyor, burun sırtında iki çaprazın
+    birleştiği yerde çizgi bırakıyordu. Geçiş cos FRONT_LO..FRONT_HI aralığında yumuşak.
+  - Göz küreleri (FLAME'de kafadan ayrı iki küre) yalnız fotoğraftaki göz açıklığının içinden renk alır
+    (MediaPipe göz çevresi). Yoksa kapağın arkasındaki kısım kirpik/kapak rengi alıyor, render'da ikinci bir
+    kirpik sırası ve camsı iris çıkıyordu. Küredeki geri kalan yer küre üzerinde iris/göz beyazından dolar. Ön fotoğraf varsa
+    göz küresi yalnız ondan boyanır (çaprazların göz beyazı/yansıması camsı halka bırakıyordu).
   - Landmark'a göre eğme (WARP): model fotoğrafla birebir örtüşmezse (ör. kaş 18 px kayık) renk yanlış yere
     düşer. Her fotoğrafta MediaPipe noktası − modeldeki karşılığının izdüşümü farkı ölçülür, mesh üzerinde
     yumuşak bir alana yayılır (3B Gauss RBF) ve renk o kadar kaydırılarak alınır. Burun noktaları 0'a
@@ -30,10 +38,13 @@ from app import config
 TEX_SIZE = int(config.TEXTURE_SIZE)
 _PX = TEX_SIZE / 1024   # aşağıdaki piksel sabitleri 1024 için ayarlandı; aynı fiziksel boyutta kalsın diye ölçeklenir
 FACE_UV_SCALE = 2.0     # UV'de yüzün kenar uzunluğu çarpanı (alanı ~4 kat); ense/kafa tepesi az ayrıntı ister
-UV_CACHE = config.FLAME_UV.with_name("uv_yuz2x.npz")    # eski uv.npz (eşit yoğunluk) kullanılmaz
+# UV parçaları arası boşluk: görüntüleyici dokuyu küçültürken (mipmap) komşu parçanın / arka planın rengi sınıra
+# karışmasın. Eski atlas boşluksuzdu (xatlas varsayılanı 0) → yüzde dikiş çizgileri ve düz kenarlı üçgenler.
+UV_GAP_PX = max(4, round(4 * _PX))      # 2048'de 8 piksel
+UV_CACHE = config.FLAME_UV.with_name(f"uv_yuz2x_bosluk{UV_GAP_PX}_{TEX_SIZE}.npz")
 WEIGHT_POW = 4.0        # yüksek → her piksel en dik bakan fotoğraftan (daha az bulanık, dikiş daha belirgin)
 MIN_COS = 0.15          # bundan yatık bakılan yüzey o fotoğraftan renk almaz
-UV_PAD_PX = max(4, round(4 * _PX))   # UV adalarının kenarı dışına renk taşırma (filtre dikişleri için)
+UV_PAD_PX = max(8, round(16 * _PX))  # UV adalarının kenarı dışına renk taşırma: boşlukların tamamı dolsun
 FEATHER_PX = 12.0 * _PX  # görünürlük kenarından bu kadar doku pikseli içeri doğru ağırlık 0→1 (dikiş yumuşatma)
 BG_DIST = 14.0          # Lab: arka plan rengine bundan yakın örnek alınmaz (model kişiden taşmış)
 BG_SPREAD = 12.0        # üst köşeler bundan dağınıksa arka plan düz değil → arka plan reddi kapalı
@@ -41,6 +52,12 @@ SEEN_FULL_W = 0.05      # toplam ağırlık bunun altındaysa dolgu rengiyle kar
 DIFFUSE_ITERS = 300
 NECK_W0 = 0.3           # FLAME kök ağırlığı bundan büyük = alt boyun
 NECK_AB_DIST = 12.0     # alt boyunda ten renk tonundan (Lab a,b) bundan uzak örnek alınmaz
+NECK_L_UP = 15.0        # alt boyunda yüz teninden bu kadar açık (Lab L) örnek alınmaz: beyaz tişört/yaka tonu tene yakın
+FRONT_LO, FRONT_HI = 0.5, 0.8   # ön fotoğrafın yüzeye bakış cos'u: HI üstünde yalnız ön, LO altında normal harmanlama
+EYE_ERODE_PX = 2.0      # göz açıklığı maskesi kirpik kenarından bu kadar içeride (1024 px yüz boyu için ölçeklenir)
+# MediaPipe göz çevresi (kapak kenarı) sırasıyla
+MP_EYE_L = [33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7]
+MP_EYE_R = [362, 398, 384, 385, 386, 387, 388, 466, 263, 249, 390, 373, 374, 380, 381, 382]
 WARP = True             # landmark'a göre eğme (lms verilmezse kendiliğinden kapalı)
 WARP_SIGMA_MM = 15.0    # kaymanın yüzeyde yayılma genişliği (noktalar ~5–10 mm aralıklı)
 WARP_REG = 0.1          # RBF düzenlileştirme: tek hatalı noktayı komşularıyla yumuşatır
@@ -162,7 +179,14 @@ def uv_layout(faces) -> tuple[np.ndarray, np.ndarray]:
     tip = v[np.argmax(v[:, 2])]
     c = np.array([tip[0], tip[1] + 0.012, tip[2] - 0.09])     # yüzün arkasında, büyütme merkezi
     vw = (c + (v - c) * (1.0 + (FACE_UV_SCALE - 1.0) * w)[:, None]).astype(np.float32)
-    vmapping, ft, vt = xatlas.parametrize(vw, faces.astype(np.uint32))
+    atlas = xatlas.Atlas()
+    atlas.add_mesh(vw, faces.astype(np.uint32))
+    po = xatlas.PackOptions()
+    po.padding = UV_GAP_PX
+    po.resolution = TEX_SIZE
+    po.bilinear = True
+    atlas.generate(pack_options=po)
+    vmapping, ft, vt = atlas[0]
     ft = ft.astype(np.int64)
     if not np.array_equal(vmapping[ft], faces):        # export köşe eşlemesi yüz sırasının korunmasına dayanır
         raise RuntimeError("xatlas yüz sırasını değiştirdi")
@@ -258,9 +282,16 @@ def _bake(verts, faces, fitted, inputs, views=None, lms=None):
     ys, xs, fid, P, bary = _texel_points(verts, faces, vt, ft, TEX_SIZE)
     n = len(P)
 
-    fn = np.cross(verts[faces[:, 1]] - verts[faces[:, 0]], verts[faces[:, 2]] - verts[faces[:, 0]])
-    fn /= np.linalg.norm(fn, axis=1, keepdims=True) + 1e-12
-    N = fn[fid]
+    fn_raw = np.cross(verts[faces[:, 1]] - verts[faces[:, 0]], verts[faces[:, 2]] - verts[faces[:, 0]])
+    fn = fn_raw / (np.linalg.norm(fn_raw, axis=1, keepdims=True) + 1e-12)
+    # Ağırlık için yumuşak normal (köşe normallerinin barisentrik karışımı). Üçgenin düz normaliyle ağırlık
+    # üçgenden üçgene sıçrıyor, fotoğraflar arası renk farkı düz kenarlı üçgen lekeler bırakıyordu (burun altı).
+    vn = np.zeros_like(verts)
+    for k in range(3):
+        np.add.at(vn, faces[:, k], fn_raw)
+    vn /= np.linalg.norm(vn, axis=1, keepdims=True) + 1e-12
+    N = (vn[faces[fid]] * bary[..., None]).sum(1)
+    N /= np.linalg.norm(N, axis=1, keepdims=True) + 1e-12
 
     scene = o3d.t.geometry.RaycastingScene()
     scene.add_triangles(o3d.core.Tensor(verts.astype(np.float32)), o3d.core.Tensor(faces.astype(np.uint32)))
@@ -268,6 +299,14 @@ def _bake(verts, faces, fitted, inputs, views=None, lms=None):
     names = [a for a in (views or inputs) if a in inputs and f"cam_{a}" in fitted]
     if not names:
         raise ValueError("Doku için kamerası olan fotoğraf yok")
+
+    # Göz küresi doku pikselleri: kafadan ayrı bileşenler (FLAME: 3931 kafa + 2 × 546 göz)
+    import scipy.sparse as sp
+    from scipy.sparse.csgraph import connected_components
+    e = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    _, comp = connected_components(sp.coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])),
+                                                 shape=(len(verts), len(verts))), directed=False)
+    eyeball_t = comp[faces[fid, 0]] != np.bincount(comp).argmax()
 
     warp_ok = WARP and lms is not None
     if warp_ok:
@@ -279,7 +318,7 @@ def _bake(verts, faces, fitted, inputs, views=None, lms=None):
     warp_px = {}
 
     # 1) Her fotoğraf için doku piksellerinin rengi ve ağırlığı (cos^p × görünürlük × arka plan değil)
-    cols, wts = {}, {}
+    cols, wts, coss, ramps = {}, {}, {}, {}
     for a in names:
         Rt = np.asarray(fitted[f"cam_{a}"], np.float64)
         f = float(fitted[f"f_{a}"])
@@ -314,6 +353,18 @@ def _bake(verts, faces, fitted, inputs, views=None, lms=None):
             u, v = u + D[:, 0], v + D[:, 1]
         inside = (u >= 0) & (u < w - 1) & (v >= 0) & (v < h - 1)
         idx, u, v = vis[inside], u[inside], v[inside]
+        ept = np.asarray(lms[f"{a}_pts"], np.float64) if lms is not None and f"{a}_pts" in lms else None
+        if ept is not None and len(ept) > max(MP_EYE_L + MP_EYE_R):   # göz küresi: yalnız fotoğraftaki göz açıklığından
+            em = np.zeros((h, w), np.uint8)
+            for ring in (MP_EYE_L, MP_EYE_R):
+                cv2.fillPoly(em, [np.round(ept[ring]).astype(np.int32)], 1)
+            span = float(np.linalg.norm(ept.max(0) - ept.min(0)))
+            r = max(1, int(round(EYE_ERODE_PX * span / 1024)))
+            em = cv2.erode(em, np.ones((2 * r + 1, 2 * r + 1), np.uint8))
+            eb = eyeball_t[idx]
+            ok_eye = em[np.clip(np.round(v).astype(int), 0, h - 1), np.clip(np.round(u).astype(int), 0, w - 1)] > 0
+            keep = ~eb | ok_eye
+            idx, u, v = idx[keep], u[keep], v[keep]
         if bg is not None:                                     # modelin fotoğraftaki kişiden taşan yeri: duvar rengi
             keep = np.linalg.norm(_bilinear(lab, u, v) - bg, axis=1) > BG_DIST
             idx, u, v = idx[keep], u[keep], v[keep]
@@ -327,6 +378,8 @@ def _bake(verts, faces, fitted, inputs, views=None, lms=None):
         ramp = np.clip(cv2.distanceTransform(m, cv2.DIST_L2, 3) / FEATHER_PX, 0, 1)[ys, xs]
         wts[a] = wv * (0.05 + ramp)
         cols[a] = c
+        coss[a] = np.where(wv > 0, cos, 0.0)
+        ramps[a] = np.where(wv > 0, ramp, 0.0)
 
     # 1b) Alt boyun: ten rengine (renk tonu) uymayan örnekler (tişört, yaka, lanyard) alınmaz
     w0 = (np.load(config.FLAME_NPZ)["weights"][:, 0][faces[fid]] * bary).sum(1)   # FLAME kök eklemi = alt boyun
@@ -334,14 +387,15 @@ def _bake(verts, faces, fitted, inputs, views=None, lms=None):
     ref_a = "front" if "front" in names else names[0]
     face_t = (wts[ref_a] > 0.3) & ~neck
     if face_t.sum() > 1000:
-        def ab(c):
-            return cv2.cvtColor(np.clip(c, 0, 255).astype(np.uint8)[None], cv2.COLOR_RGB2LAB)[0, :, 1:].astype(np.float32)
+        def lab(c):
+            return cv2.cvtColor(np.clip(c, 0, 255).astype(np.uint8)[None], cv2.COLOR_RGB2LAB)[0].astype(np.float32)
 
-        skin_ab = np.median(ab(cols[ref_a][face_t]), 0)
+        skin = np.median(lab(cols[ref_a][face_t]), 0)
         for a in names:
             nk = np.where(neck & (wts[a] > 0))[0]
             if len(nk):
-                bad = np.linalg.norm(ab(cols[a][nk]) - skin_ab, axis=1) > NECK_AB_DIST
+                c = lab(cols[a][nk])
+                bad = (np.linalg.norm(c[:, 1:] - skin[1:], axis=1) > NECK_AB_DIST) | (c[:, 0] > skin[0] + NECK_L_UP)
                 wts[a][nk[bad]] = 0.0
 
     # 2) Pozlama/renk eşitleme: her fotoğraf, ön fotoğrafla ortak görülen yerlerde ona uydurulur
@@ -353,6 +407,15 @@ def _bake(verts, faces, fitted, inputs, views=None, lms=None):
             g = np.median(cols[ref][both], 0) / np.maximum(np.median(cols[a][both], 0), 1.0)
             gains[a] = np.clip(g, 0.75, 1.33)
             cols[a] = cols[a] * gains[a]
+
+    # 2b) Ön öncelik (pozlama eşitlemesinden sonra: eşitleme ortak görülen alanı kullanır)
+    if "front" in names and len(names) > 1:
+        t = np.clip((coss["front"] - FRONT_LO) / (FRONT_HI - FRONT_LO), 0.0, 1.0)
+        own = t * t * (3.0 - 2.0 * t) * ramps["front"]          # ön fotoğrafın sahipliği (görünürlük kenarında 0)
+        for a in names:
+            if a != "front":
+                wts[a] = wts[a] * (1.0 - own)
+                wts[a][eyeball_t] = 0.0                       # göz küresi yalnız ön fotoğraftan (iris/yansıma tutarlı)
 
     acc = np.zeros((n, 3))
     wsum = np.zeros(n)
