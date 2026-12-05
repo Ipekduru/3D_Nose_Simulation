@@ -19,11 +19,18 @@ from __future__ import annotations
 
 import numpy as np
 
-TEX_SIZE = 1024
+from app import config
+
+# Çözünürlük config'ten (2048). Bütün kafa tek doku görselinde; 1024'te yüze ~1,9 doku pikseli/mm düşüyordu,
+# telefon fotoğrafının (~4 px/mm ve üstü) yarısı → bulanık. 2048 + yüze ağırlıklı UV (uv_layout) → yüzde ~5,8 px/mm.
+TEX_SIZE = int(config.TEXTURE_SIZE)
+_PX = TEX_SIZE / 1024   # aşağıdaki piksel sabitleri 1024 için ayarlandı; aynı fiziksel boyutta kalsın diye ölçeklenir
+FACE_UV_SCALE = 2.0     # UV'de yüzün kenar uzunluğu çarpanı (alanı ~4 kat); ense/kafa tepesi az ayrıntı ister
+UV_CACHE = config.FLAME_UV.with_name("uv_yuz2x.npz")    # eski uv.npz (eşit yoğunluk) kullanılmaz
 WEIGHT_POW = 4.0        # yüksek → her piksel en dik bakan fotoğraftan (daha az bulanık, dikiş daha belirgin)
 MIN_COS = 0.15          # bundan yatık bakılan yüzey o fotoğraftan renk almaz
-UV_PAD_PX = 4           # UV adalarının kenarı dışına renk taşırma (filtre dikişleri için)
-FEATHER_PX = 12.0       # görünürlük kenarından bu kadar doku pikseli içeri doğru ağırlık 0→1 (dikiş yumuşatma)
+UV_PAD_PX = max(4, round(4 * _PX))   # UV adalarının kenarı dışına renk taşırma (filtre dikişleri için)
+FEATHER_PX = 12.0 * _PX  # görünürlük kenarından bu kadar doku pikseli içeri doğru ağırlık 0→1 (dikiş yumuşatma)
 BG_DIST = 14.0          # Lab: arka plan rengine bundan yakın örnek alınmaz (model kişiden taşmış)
 BG_SPREAD = 12.0        # üst köşeler bundan dağınıksa arka plan düz değil → arka plan reddi kapalı
 SEEN_FULL_W = 0.05      # toplam ağırlık bunun altındaysa dolgu rengiyle karışır
@@ -42,23 +49,42 @@ def bake_front_only(verts, faces, fitted: dict, inputs: dict) -> dict:
     return _bake(verts, faces, fitted, inputs, views=["front"])
 
 
-def uv_layout(faces) -> tuple[np.ndarray, np.ndarray]:
-    """(vt (M, 2) 0..1, ft (F, 3)); FLAME topolojisi sabit → bir kez üretilip saklanır."""
-    from app import config
+def _face_uv_weight(v: np.ndarray) -> np.ndarray:
+    """FLAME şablonunda yüz bölgesi (alından çeneye, önden görünen) 1, kafa arkası 0; yumuşak geçiş. v metre."""
+    def sstep(e0, e1, x):
+        t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
 
+    tip = v[np.argmax(v[:, 2])]
+    d = np.sqrt(((v[:, 0] - tip[0]) / 0.075) ** 2 + ((v[:, 1] - (tip[1] + 0.012)) / 0.095) ** 2)
+    return (1.0 - sstep(0.6, 1.5, d)) * sstep(tip[2] - 0.105, tip[2] - 0.065, v[:, 2])
+
+
+def uv_layout(faces) -> tuple[np.ndarray, np.ndarray]:
+    """(vt (M, 2) 0..1, ft (F, 3)); FLAME topolojisi sabit → bir kez üretilip saklanır.
+
+    xatlas adaları 3B alanlarına göre yerleştirir. Yüze daha çok doku pikseli düşsün diye şablon yalnız
+    UV hesabı için yüz bölgesinde FACE_UV_SCALE kat büyütülür (yumuşak geçişle). Doku pikselinin 3B noktası
+    gerçek mesh'ten hesaplandığı için (_texel_points) şekil bozulmaz; yalnız piksel yoğunluğu değişir.
+    Şablonda ölçüm (2048): yüz ve burun ~5,8 px/mm (eşit yoğunlukta 3,8), kafa arkası ~2,9.
+    """
     faces = np.asarray(faces, np.int64)
-    if config.FLAME_UV.exists():
-        d = np.load(config.FLAME_UV)
+    if UV_CACHE.exists():
+        d = np.load(UV_CACHE)
         if d["ft"].shape == faces.shape:
             return d["vt"].astype(np.float32), d["ft"].astype(np.int64)
     import xatlas
 
-    vt_template = np.load(config.FLAME_NPZ)["v_template"].astype(np.float32)
-    vmapping, ft, vt = xatlas.parametrize(vt_template, faces.astype(np.uint32))
+    v = np.load(config.FLAME_NPZ)["v_template"].astype(np.float64)
+    w = _face_uv_weight(v)
+    tip = v[np.argmax(v[:, 2])]
+    c = np.array([tip[0], tip[1] + 0.012, tip[2] - 0.09])     # yüzün arkasında, büyütme merkezi
+    vw = (c + (v - c) * (1.0 + (FACE_UV_SCALE - 1.0) * w)[:, None]).astype(np.float32)
+    vmapping, ft, vt = xatlas.parametrize(vw, faces.astype(np.uint32))
     ft = ft.astype(np.int64)
     if not np.array_equal(vmapping[ft], faces):        # export köşe eşlemesi yüz sırasının korunmasına dayanır
         raise RuntimeError("xatlas yüz sırasını değiştirdi")
-    np.savez(config.FLAME_UV, vt=vt.astype(np.float32), ft=ft)
+    np.savez(UV_CACHE, vt=vt.astype(np.float32), ft=ft)
     return vt.astype(np.float32), ft
 
 
@@ -202,8 +228,6 @@ def _bake(verts, faces, fitted, inputs, views=None):
         cols[a] = c
 
     # 1b) Alt boyun: ten rengine (renk tonu) uymayan örnekler (tişört, yaka, lanyard) alınmaz
-    from app import config
-
     w0 = (np.load(config.FLAME_NPZ)["weights"][:, 0][faces[fid]] * bary).sum(1)   # FLAME kök eklemi = alt boyun
     neck = w0 > NECK_W0
     ref_a = "front" if "front" in names else names[0]
