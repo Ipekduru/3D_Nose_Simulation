@@ -1,6 +1,7 @@
 """Uçtan uca akış: adımları sırayla çağırır, süre ölçer, yedek zinciri burada (tek yerde).
 
 Yedek zinciri (Kişi 1 her durumda bir model alır):
+  hair çökerse       → saçsız (burun adımlarının) çıktısı
   nose_vggt çökerse  → nose_contour çıktısı
   nose_contour çökerse → face_contour çıktısı
   face_contour çökerse → fit çıktısı
@@ -18,7 +19,7 @@ from pathlib import Path
 
 from app import cache, config
 
-STEPS = ["check", "landmarks", "fit", "face_contour", "nose_contour", "nose_vggt", "texture", "regions", "export"]
+STEPS = ["check", "landmarks", "fit", "face_contour", "nose_contour", "nose_vggt", "hair", "texture", "regions", "export"]
 
 
 class PhotoError(Exception):
@@ -104,7 +105,8 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
         res.mode = "safe"
         traceback.print_exc()
 
-    from core import export, face_contour, fit, landmarks, nose_contour, nose_vggt, photo_check, regions, texture
+    from core import (export, face_contour, fit, hair, landmarks, nose_contour, nose_vggt, photo_check, regions,
+                      texture)
 
     flame = _MODELS.get("flame")
 
@@ -137,6 +139,13 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
             verts = step("nose_vggt", nose_vggt.refine, verts, fitted, inputs, _MODELS["vggt"])["verts"]
         except Exception as e:  # noqa: BLE001
             fallback("nose_vggt", e)
+
+    # 3c) Saç hacmi (kafa üstü fotoğraftaki saç dış hattına; burun/yüz bölgesine dokunmaz)
+    try:
+        verts = step("hair", hair.refine, verts, fitted, lms, inputs, flame.faces,
+                     flame.v_template.cpu().numpy())["verts"]
+    except Exception as e:  # noqa: BLE001
+        fallback("hair", e)
 
     # 4) Doku
     try:

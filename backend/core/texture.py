@@ -27,6 +27,10 @@ TEX_SIZE = int(config.TEXTURE_SIZE)
 _PX = TEX_SIZE / 1024   # aşağıdaki piksel sabitleri 1024 için ayarlandı; aynı fiziksel boyutta kalsın diye ölçeklenir
 FACE_UV_SCALE = 2.0     # UV'de yüzün kenar uzunluğu çarpanı (alanı ~4 kat); ense/kafa tepesi az ayrıntı ister
 UV_CACHE = config.FLAME_UV.with_name("uv_yuz2x.npz")    # eski uv.npz (eşit yoğunluk) kullanılmaz
+FRONT_PRIORITY_COS = (0.45, 0.75)   # ön cos ≥ 0.75: yalnız ön foto; ≤ 0.45: çaprazlar tam ağırlık; arası geçiş
+                                    # (0.25/0.55 denendi: çene kenarında renk yamaları çıktı)
+NOSE_FRONT_ONLY = True              # burun bölgesinde çaprazlar hiç renk vermez: çapraz fotoğraftaki burun deliği
+                                    # karanlığı model burnunun kanadına boyanıyordu (kişi 2); ön görmezse dolgu
 WEIGHT_POW = 4.0        # yüksek → her piksel en dik bakan fotoğraftan (daha az bulanık, dikiş daha belirgin)
 MIN_COS = 0.15          # bundan yatık bakılan yüzey o fotoğraftan renk almaz
 UV_PAD_PX = max(4, round(4 * _PX))   # UV adalarının kenarı dışına renk taşırma (filtre dikişleri için)
@@ -164,6 +168,24 @@ def _diffuse_fill(n_verts, faces, fid, bary, col, alpha):
     return (vc[faces[fid]] * bary[..., None]).sum(1)
 
 
+def _nose_texel_weight(faces, fid, bary):
+    """Doku pikseli başına burun ağırlığı (0..1): FLAME 'nose' maskesi, kenarda bir halka yumuşak geçiş."""
+    import pickle
+
+    import scipy.sparse as sp
+
+    n = int(faces.max()) + 1
+    m = np.zeros(n)
+    masks = pickle.load(open(config.FLAME_NPZ.parent / "FLAME_masks.pkl", "rb"), encoding="latin1")
+    m[np.asarray(masks["nose"])] = 1.0
+    e = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    A = sp.coo_matrix((np.ones(len(e) * 2), (np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]])), shape=(n, n)).tocsr()
+    A.data[:] = 1.0
+    Wn = sp.diags(1.0 / np.maximum(np.asarray(A.sum(1)).ravel(), 1)) @ A
+    m = np.maximum(m, Wn @ m)            # bir halka dışa yumuşak kenar
+    return (m[faces[fid]] * bary).sum(1)
+
+
 def _bake(verts, faces, fitted, inputs, views=None):
     import cv2
     import open3d as o3d
@@ -188,7 +210,7 @@ def _bake(verts, faces, fitted, inputs, views=None):
         raise ValueError("Doku için kamerası olan fotoğraf yok")
 
     # 1) Her fotoğraf için doku piksellerinin rengi ve ağırlığı (cos^p × görünürlük × arka plan değil)
-    cols, wts = {}, {}
+    cols, wts, coss = {}, {}, {}
     for a in names:
         Rt = np.asarray(fitted[f"cam_{a}"], np.float64)
         f = float(fitted[f"f_{a}"])
@@ -226,6 +248,21 @@ def _bake(verts, faces, fitted, inputs, views=None):
         ramp = np.clip(cv2.distanceTransform(m, cv2.DIST_L2, 3) / FEATHER_PX, 0, 1)[ys, xs]
         wts[a] = wv * (0.05 + ramp)
         cols[a] = c
+        coss[a] = cos
+
+    # 1a) Ön öncelik: ön fotoğrafın iyi gördüğü yerde (göz, kaş, burun, ağız) çaprazlar renk vermez.
+    # Çaprazda gerçek burun uzak gözü/yanağı örter; model burnu birkaç mm farklıysa ışın testi orayı
+    # "görünür" sayar ve burun rengi göze/yanağa boyanır, burun delikleri kanatlara taşır (kişi 2'de belirgin).
+    # Çaprazlar yalnız önün yatık gördüğü yanlarda (yanak kenarı, kulak, çene köşesi) ve önün görmediği yerde kullanılır.
+    if "front" in names:
+        front_sees = wts["front"] > 0
+        keep = np.clip((FRONT_PRIORITY_COS[1] - coss["front"]) / (FRONT_PRIORITY_COS[1] - FRONT_PRIORITY_COS[0]), 0, 1)
+        if NOSE_FRONT_ONLY:
+            keep = keep * (1.0 - _nose_texel_weight(faces, fid, bary))
+            front_sees = front_sees | (keep < 1.0)
+        for a in names:
+            if a != "front":
+                wts[a] = np.where(front_sees, wts[a] * keep, wts[a])
 
     # 1b) Alt boyun: ten rengine (renk tonu) uymayan örnekler (tişört, yaka, lanyard) alınmaz
     w0 = (np.load(config.FLAME_NPZ)["weights"][:, 0][faces[fid]] * bary).sum(1)   # FLAME kök eklemi = alt boyun

@@ -38,7 +38,17 @@ ITERS_PER_ROUND = 60
 LR = 2e-2
 NO_GAIN_RATIO = 0.95
 MAX_LMK_RISE_PX = 1.5
-NECK_PITCH = False             # boyun açısı düzeltmesi kapalı: arayüzde boyun daha kötü göründü (5 Ara)
+FACE_OVAL = True               # MediaPipe yüz ovali (alt yarı) ek siluet hedefi; yalnız ön (OVAL_CROSS ile çapraz)
+W_OVAL = 1.0
+OVAL_MAX_WIDEN_MM = 5.0        # oval çeneyi oturtmaya göre bundan çok genişletirse ovalsiz yeniden (fren 4).
+                               # Telefon fotoğrafında oval çeneyi genişletmiyor (kişi 1: −2, kişi 2: −3 mm); odak
+                               # yanlış varsayılınca (EXIF'siz teleobjektif/stok foto, 26 mm sanılıyor) perspektif
+                               # farkını çene genişleterek kapatıyordu (+17 mm, ince yüz yuvarlak çıktı).
+OVAL_CROSS = False             # çaprazda MediaPipe ovali gerçek dış hat değil (yakın yanakta 40–90 px fark) → yalnız ön
+# MediaPipe yüz ovali, alt yarı (şakaktan şakağa çene üzerinden); saç çizgisi/alın noktaları yok
+OVAL_LOWER = [127, 234, 93, 132, 58, 172, 136, 150, 149, 176, 148, 152,
+              377, 400, 378, 379, 365, 397, 288, 361, 323, 454, 356]
+NECK_PITCH = False            # boyun açısı düzeltmesi kapalı: arayüzde boyun daha kötü göründü (5 Ara)
 NECK_ROWS = (0.05, 0.18)      # çene altı tarama satırları (yüz boyutuna oranla); yaka genelde daha aşağıda
 NECK_WALL_DIST = 18.0          # Lab uzaklığı: bundan fazlası "duvar değil"
 NECK_WALL_SPREAD = 15.0        # tarama başı bundan dağınıksa duvar düz değil → satır atlanır
@@ -55,7 +65,70 @@ def face_mask(v_template: np.ndarray, lab: np.ndarray) -> np.ndarray:
     return m
 
 
-def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -> dict:
+def oval_segments(pts: np.ndarray, is_front: bool) -> np.ndarray:
+    """Hedef oval parçaları (K, 2, 2). Ön: tüm alt oval. Çapraz: yalnız yakın yanak (burnun karşı tarafı).
+
+    Ön/çapraz açıya göre değil görünüm adına göre: 15° dönük "çapraz" fotoğrafta uzak yanağın ovali
+    tahmindir; tam oval uygulanınca yüz 20+ mm genişliyordu (5 Ara, yeni kişi)."""
+    o = pts[OVAL_LOWER, :2].astype(np.float32)
+    seg = np.stack([o[:-1], o[1:]], 1)
+    if not is_front:
+        if not OVAL_CROSS:
+            return seg[:0]
+        side = np.sign(pts[1, 0] - o[:, 0].mean())           # burun görüntüde hangi yana bakıyor
+        seg = seg[((seg[:, :, 0] - pts[1, 0]) * side < 0).all(1)]
+    return seg
+
+
+def oval_targets(r, v, c, seg, search):
+    """edge_targets örneklerinin normal doğrusunu oval çizgisiyle keser → (ia, ib, t, nrm, tgt)."""
+    if r is None or len(seg) == 0:
+        return None
+    ia, ib, t, nrm, _ = r
+    uv, _ = nc._project_np(v[ia] * (1 - t[:, None]) + v[ib] * t[:, None], c["Rt"], c["f"], c["w"], c["h"])
+    A, D = seg[:, 0], seg[:, 1] - seg[:, 0]                   # (K,2)
+    # p + s·n = A + u·D  →  2×2 çözüm, tüm örnek × parça
+    det = nrm[:, None, 0] * -D[None, :, 1] + D[None, :, 0] * nrm[:, None, 1]
+    ok = np.abs(det) > 1e-6
+    det = np.where(ok, det, 1.0)
+    rx, ry = A[None, :, 0] - uv[:, None, 0], A[None, :, 1] - uv[:, None, 1]
+    s = (rx * -D[None, :, 1] + D[None, :, 0] * ry) / det
+    u = (nrm[:, None, 0] * ry - nrm[:, None, 1] * rx) / det
+    lo, hi = search[0] * c["px"], search[1] * c["px"]
+    ok &= (u >= 0) & (u <= 1) & (s >= lo) & (s <= hi)
+    s = np.where(ok, s, np.inf)
+    k = np.abs(s).argmin(1)
+    best = s[np.arange(len(s)), k]
+    m = np.isfinite(best)
+    if m.sum() < 10:
+        return None
+    tgt = uv[m] + best[m, None] * nrm[m]
+    return (ia[m], ib[m], t[m], nrm[m], tgt.astype(np.float32))
+
+
+def jaw_width_mm(verts, v_template) -> float:
+    """Çene köşeleri hizasında yüz genişliği (mm); satırlar şablondan seçilir."""
+    y, z = v_template[:, 1], v_template[:, 2]
+    m = (y > -0.07) & (y < -0.04) & (z > -0.02)
+    x = np.asarray(verts)[m, 0]
+    return float((x.max() - x.min()) * 1000)
+
+
+def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda", use_oval: bool | None = None) -> dict:
+    use_oval = FACE_OVAL if use_oval is None else use_oval
+    res = _refine(fitted, lms, inputs, flame, use_oval)
+    if use_oval and "face_oval_before_front" in res:
+        vt = flame.v_template.cpu().numpy()
+        widen = jaw_width_mm(res["verts"], vt) - jaw_width_mm(fitted["verts"], vt)
+        if widen > OVAL_MAX_WIDEN_MM:
+            print(f"[face_contour] oval çeneyi {widen:.1f} mm genişletti → ovalsiz")
+            res = _refine(fitted, lms, inputs, flame, False)
+            res["face_oval_brake"] = np.int8(1)
+        res["face_oval_widen_mm"] = np.float32(widen)
+    return res
+
+
+def _refine(fitted: dict, lms: dict, inputs: dict, flame, use_oval: bool) -> dict:
     import cv2
     from core.landmarks import load_rgb
 
@@ -78,6 +151,7 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
     lmk_n = (vn[emb.vert_idx] * emb.bary[..., None]).sum(1)
     lmk_n /= np.linalg.norm(lmk_n, axis=1, keepdims=True) + 1e-12
 
+    front = "front" if "front" in views else min(views, key=lambda a: abs(float(lms[f"{a}_yaw"])))
     cams = {}
     for a in views:
         Rt = fitted[f"cam_{a}"].astype(np.float32)
@@ -96,7 +170,8 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
                        f=float(fitted[f"f_{a}"]), w=w, h=h, scale=100.0 / span, px=px, gx=gx, gy=gy,
                        smin=float(np.percentile(np.hypot(gx, gy), 90)),
                        target=torch.as_tensor(pts[emb.mp_idx], device=dev, dtype=torch.float32),
-                       lw=torch.as_tensor(np.clip((cos - 0.05) / 0.3, 0, 1), device=dev, dtype=torch.float32))
+                       lw=torch.as_tensor(np.clip((cos - 0.05) / 0.3, 0, 1), device=dev, dtype=torch.float32),
+                       oval=oval_segments(pts, a == front))
 
     b0 = np.zeros(N_BETAS, np.float32)
     nb = min(N_BETAS, len(fitted["betas"]))
@@ -130,6 +205,17 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
                 out[a] = r
         return out
 
+    def oval_tg(vnp):
+        out = {}
+        if not use_oval:
+            return out
+        for a, c in cams.items():
+            r = nc.edge_targets(vnp, head_faces, faces, pairs, region, {**c, "smin": -1.0}, SEARCH)
+            r = oval_targets(r, vnp, c, c["oval"], SEARCH)
+            if r is not None:
+                out[a] = r
+        return out
+
     def sil_err(vnp, tg):
         res = {}
         for a, (ia, ib, t, nrm, tgt) in tg.items():
@@ -154,7 +240,12 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
             tg0 = tg
             for a, e in sil_err(vcur, tg).items():
                 diag[f"face_sil_before_{a}"] = np.float32(e)
+        og = oval_tg(vcur)
+        if rnd == 0:
+            for a, e in sil_err(vcur, og).items():
+                diag[f"face_oval_before_{a}"] = np.float32(e)
         tg_t = {a: tuple(torch.as_tensor(x, device=dev) for x in r) for a, r in tg.items()}
+        og_t = {a: tuple(torch.as_tensor(x, device=dev) for x in r) for a, r in og.items()}
         for _ in range(ITERS_PER_ROUND):
             opt.zero_grad()
             v = flame.vertices(betas, expr)
@@ -165,6 +256,12 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
                 uv, _ = project(p, c["R"], c["t"], c["f"], c["w"] / 2, c["h"] / 2)
                 d = ((uv - tgt) * nrm).sum(-1) * c["scale"]
                 loss = loss + W_SIL * torch.nn.functional.huber_loss(d, torch.zeros_like(d), delta=HUBER)
+            for a, (ia, ib, tt, nrm, tgt) in og_t.items():
+                c = cams[a]
+                p = v[ia] * (1 - tt[:, None]) + v[ib] * tt[:, None]
+                uv, _ = project(p, c["R"], c["t"], c["f"], c["w"] / 2, c["h"] / 2)
+                d = ((uv - tgt) * nrm).sum(-1) * c["scale"]
+                loss = loss + W_OVAL * torch.nn.functional.huber_loss(d, torch.zeros_like(d), delta=HUBER)
             loss = loss + W_BETAS * betas.pow(2).sum() + W_EXPR * expr.pow(2).sum()
             loss.backward()
             opt.step()
@@ -176,6 +273,8 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
     tg1 = targets(out)
     for a, e in sil_err(out, tg1).items():
         diag[f"face_sil_after_{a}"] = np.float32(e)
+    for a, e in sil_err(out, oval_tg(out)).items():
+        diag[f"face_oval_after_{a}"] = np.float32(e)
 
     before = [float(diag[k]) for k in diag if k.startswith("face_sil_before_")]
     after = [float(diag[k]) for k in diag if k.startswith("face_sil_after_")]
