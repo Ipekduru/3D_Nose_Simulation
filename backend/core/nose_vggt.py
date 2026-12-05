@@ -1,8 +1,9 @@
 """Adım 3b (isteğe bağlı, yalnız GPU): VGGT nokta bulutu ile burun ince ayarı. Sahibi: A.
 
-Fotoğraflar (+ video varsa 10–20 kare → F13 video bonusu) → VGGT → nokta bulutu →
-benzerlik dönüşümüyle FLAME'e hizala → yalnız burun bölgesini noktalara çek (non-rigid ICP).
-İlk saatlerde test edilir; burun bulanıksa config.USE_VGGT=0.
+3 fotoğraf → VGGT → nokta bulutu → benzerlik dönüşümüyle FLAME'e hizala →
+yalnız burun bölgesini noktalara çek (non-rigid ICP). Video VGGT'ye verilmez.
+Koşullu (RESEARCH §4 karar 1): yalnız VGGT-1B-Commercial ile; 4050'de (6 GB) bellek yetmezse,
+> 10 sn sürerse ya da burun net değilse kapalı kalır (USE_VGGT=0, varsayılan).
 
 Dönüş: {"verts": (5023, 3) m}
 """

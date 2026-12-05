@@ -14,7 +14,7 @@ MP_EMBEDDING = ASSETS / "flame" / "mp_embedding.npz"
 MP_TASK = ASSETS / "mediapipe" / "face_landmarker.task"
 VGGT_MODEL = os.getenv("VGGT_MODEL", "facebook/VGGT-1B-Commercial")
 
-USE_VGGT = os.getenv("USE_VGGT", "1") == "1"
+USE_VGGT = os.getenv("USE_VGGT", "0") == "1"  # varsayılan kapalı; yalnız ticari checkpoint + 4050 testi geçerse 1
 DEVICE = os.getenv("DEVICE", "cuda")  # torch yoksa / GPU yoksa pipeline "cpu"ya düşer
 
 REQUIRED_PHOTOS = ("front", "right45", "left45")

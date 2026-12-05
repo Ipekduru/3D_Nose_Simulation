@@ -47,14 +47,14 @@ outputs/  (git'e girmez) üretilen modeller ve ara dosyalar
 ```
 
 ## Donanım
-Sunum için doldurulacak: GPU modeli, VRAM, işletim sistemi, Kişi 1 süresi.
+Sunucu: NVIDIA RTX 4050, 6 GB VRAM, Windows 11. Sunum için doldurulacak: Kişi 1 süresi.
 
 ## Kullanılan modeller ve lisanslar
 | Bileşen | Kullanım | Lisans | Ticari kullanım |
 |---|---|---|---|
 | MediaPipe Face Landmarker | yüz noktaları, iris, baş açısı | Apache 2.0 | ✅ |
 | FLAME 2023 Open | kafa şablonu | CC-BY-4.0 | ✅ |
-| VGGT kodu + VGGT-1B-Commercial | burun için nokta bulutu (isteğe bağlı) | VGGT lisansı (askerî hariç ticari) | ✅ (doldurulacak: hangi checkpoint kullanıldı) |
+| VGGT kodu + VGGT-1B-Commercial | burun için nokta bulutu (koşullu: yalnız ticari checkpoint onaylanır ve 4050 testini geçerse) | VGGT lisansı (askerî hariç ticari) | ✅ · ticari olmayan `VGGT-1B` kullanılmaz |
 | PyTorch, Open3D, trimesh, xatlas, FastAPI, Three.js | | BSD / MIT | ✅ |
 
 Ticari kullanıma kapalı bir şey eklenirse bu tabloya ❌ ile yazılır (yarışma kuralı 10.3).

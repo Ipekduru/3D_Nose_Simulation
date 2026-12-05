@@ -40,7 +40,7 @@
 - [ ] 2.1 🔴 Çok görünümlü fitting iyileştirme: ortak shape, görünüm başına pose, regularizasyon
 - [ ] 2.2 🔴 Kafa hizalama: baş dik ve düz karşıya bakıyor (standart görünümler için şart)
 - [ ] 2.3 🔴 Kişiye özgü burun: burun bölgesine vertex offset + Laplacian düzgünlük; burun noktaları ve çapraz/profil siluetine uydurma
-- [ ] 2.4 B planı: VGGT nokta bulutu + burun bölgesinde non-rigid ICP
+- [ ] 2.4 🟢 İsteğe bağlı, koşullu: VGGT nokta bulutu + burun bölgesinde non-rigid ICP. **Yalnız** VGGT-1B-Commercial onaylanırsa ve 4050'de (6 GB) testi geçerse (bellek yetiyor, < 10 sn, burun net). Biri olmazsa kapatılır, geri dönülmez.
 - [ ] 2.5 🔴 Çok görünümlü doku: açı/görünürlük ağırlıklı harmanlama, renk eşitleme, dikiş yumuşatma
 - [ ] 2.6 🔴 Görünmeyen bölgeleri doldurma (inpaint / ortalama ten rengi)
 - [ ] 2.7 Geliştirme setinde model ile fotoğrafı aynı açıdan yan yana koyup kontrol et
@@ -73,7 +73,7 @@
 ## Faz 5: Ekstralar (18–21. saat), puan/efor sırasıyla
 - [ ] 5.1 🟢 Hız optimizasyonu: modeller açılışta yüklü, iterasyon azaltma, aşama süreleri log (+5/+10/+20)
 - [ ] 5.2 🟢 Ekranda süre sayacı (F18)
-- [ ] 5.3 🟢 Video desteği: videodan kare seçip ek görünüm (F13, +5)
+- [ ] 5.3 🟢 Video desteği: videodan ±90°'ye yakın kareleri seçip kontur adımına (3a) ek görünüm olarak ver; VGGT'ye video verilmez (F13, +5)
 - [ ] 5.4 🟢 Fark haritası, mm cinsinden renkli (F16)
 - [ ] 5.5 🟢 Ölçüm çizgileri: alın–burun açısı, burun–dudak açısı, uç çıkıklığı, burun uzunluğu (F15)
 - [ ] 5.6 🟢 Pafta: 6 görünüm öncesi/sonrası tek PNG/PDF (F17)

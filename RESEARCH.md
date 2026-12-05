@@ -64,10 +64,10 @@ Tek görselden 3D obje üreten genel modeller detayı **uyduruyor**. Rapor bunun
 ---
 
 ## 4. Verilmesi gereken kararlar
-1. **Geometri:** Sadece FLAME fitting mi, yoksa VGGT nokta bulutu desteği de mi? (Öneri: önce sadece fitting, burun yetersiz kalırsa VGGT.)
-2. **Başlangıç tahmini:** Sıfırdan optimizasyon mu, Pixel3DMM/DECA gibi bir regresörle başlangıç mı? (Öneri: sıfırdan; lisans temiz ve 3 görünüm yeterli kısıt sağlıyor.)
+1. **Geometri:** ✅ **Karar:** Ana yol kontur/siluet uydurma (3a). VGGT yalnız bir kez denenir; ticari checkpoint onaylanmazsa ya da 4050'de (6 GB) bellek, süre (< 10 sn) veya burun netliği testinden birini geçemezse kapatılır. Video kareleri VGGT'ye değil kontur adımına gider.
+2. **Başlangıç tahmini:** ✅ **Karar:** Ortalama FLAME yüzünden sıfırdan optimizasyon; her fotoğrafın başlangıç açısı MediaPipe yaw'ından. Hazır regresör (Pixel3DMM/DECA) yalnız oturtma sürekli yanlış çözüme takılırsa B planı.
 3. **Burun araçları nerede çalışacak:** Tarayıcıda (öneri, anlık tepki) mı, sunucuda mı?
-4. **Donanım:** GPU var mı? Yoksa hız hedefi 3–5 dk olarak konur.
+4. **Donanım:** ✅ Sunucu laptopu NVIDIA RTX 4050, 6 GB VRAM (boşta ~4,4 GB). Hız hedefi < 1 dk.
 
 ---
 
