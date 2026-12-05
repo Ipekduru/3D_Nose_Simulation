@@ -23,6 +23,9 @@ def check_all(inputs: dict[str, Path], landmarker) -> dict:
     #   - yüz var mı (landmarker)            → "Fotoğrafta yüz bulunamadı."
     #   - bulanıklık: cv2.Laplacian(gri).var() eşik altında → "Fotoğraf bulanık, tekrar çekin."
     #   - yaw ~ config.EXPECTED_YAW_DEG[name] ± YAW_TOLERANCE_DEG → "Başınızı biraz daha ... çevirin."
+    #     Yön yaw'ın işaretinden bulunur (CONTRACT §3); etiket ters gelirse durma, yalnız iki çapraz
+    #     aynı tarafa dönükse uyar.
+    #   - right90/left90: MediaPipe tam profilde yüz bulamaz → "yüz yok" diye REDDETME.
     #   - yüz kadrajın küçük bir kısmıysa → "Telefonu yüzünüze yaklaştırın."
     for name in inputs:
         photos.setdefault(name, {"ok": True, "yaw_deg": None, "blur": None, "messages": []})

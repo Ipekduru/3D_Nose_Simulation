@@ -11,7 +11,7 @@ Marmara Bölgesi Yapay Zekâ Hackathonu (Pro Sicht, 5–6 Aralık 2026). Üç te
 cd backend
 py -3.11 -m venv .venv
 .venv\Scripts\activate
-pip install torch --index-url https://download.pytorch.org/whl/cu124
+pip install torch --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
@@ -54,10 +54,17 @@ Sunucu: NVIDIA RTX 4050, 6 GB VRAM, Windows 11. Sunum için doldurulacak: Kişi 
 |---|---|---|---|
 | MediaPipe Face Landmarker | yüz noktaları, iris, baş açısı | Apache 2.0 | ✅ |
 | FLAME 2023 Open | kafa şablonu | CC-BY-4.0 | ✅ |
+| FLAME Mediapipe Landmark Embedding | MediaPipe ↔ FLAME eşlemesi (105 nokta) | FLAME model lisansı (ticari olmayan) | ❌ |
+| FLAME Vertex Masks | burun bölgesi için referans; `regions.py` geometrik seçime geçince kaldırılır | FLAME model lisansı (ticari olmayan) | ❌ |
+| MediaPipe Image Segmenter | profil fotoğrafında siluet | Apache 2.0 | ✅ |
 | VGGT kodu + VGGT-1B-Commercial | burun için nokta bulutu (koşullu: yalnız ticari checkpoint onaylanır ve 4050 testini geçerse) | VGGT lisansı (askerî hariç ticari) | ✅ · ticari olmayan `VGGT-1B` kullanılmaz |
 | PyTorch, Open3D, trimesh, xatlas, FastAPI, Three.js | | BSD / MIT | ✅ |
 
-Ticari kullanıma kapalı bir şey eklenirse bu tabloya ❌ ile yazılır (yarışma kuralı 10.3).
+Ticari kullanıma kapalı bir şey eklenirse bu tabloya ❌ ile yazılır (yarışma kuralı 10.3). FLAME'in açık lisansı **yalnız FLAME 2023 Open modelini** kapsar; sitedeki diğer dosyalar ticari değildir.
+
+## Atıf
+FLAME lisansı atıf istiyor (README ve sunumda):
+> T. Li, T. Bolkart, M. J. Black, H. Li, J. Romero. *Learning a model of facial shape and expression from 4D scans.* ACM Transactions on Graphics (Proc. SIGGRAPH Asia), 36(6), 2017.
 
 ## Veri
 Yüz fotoğrafları kişisel veridir: repoya girmez (`.gitignore`), internete yüklenmez, etkinlik sonunda `data/` ve `outputs/` silinir.

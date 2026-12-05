@@ -6,10 +6,10 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 // CONTRACT §3: (azimut, yükseklik) derece. Azimut +Y etrafında, +Z'den +X'e pozitif.
 export const VIEWS = {
   front:   { label: 'Ön',          az: 0,   el: 0 },
-  right45: { label: 'Sağ çapraz',  az: -45, el: 0 },
-  right90: { label: 'Sağ profil',  az: -90, el: 0 },
-  left45:  { label: 'Sol çapraz',  az: 45,  el: 0 },
-  left90:  { label: 'Sol profil',  az: 90,  el: 0 },
+  right45: { label: 'Sağ çapraz',  az: 45,  el: 0 },   // baş sağa dönük, sol yanak görünür
+  right90: { label: 'Sağ profil',  az: 90,  el: 0 },
+  left45:  { label: 'Sol çapraz',  az: -45, el: 0 },   // baş sola dönük, sağ yanak görünür
+  left90:  { label: 'Sol profil',  az: -90, el: 0 },
   bottom:  { label: 'Alt',         az: 0,   el: -65 },
 };
 const DISTANCE = 0.45; // metre

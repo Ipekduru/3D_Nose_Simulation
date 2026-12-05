@@ -39,7 +39,7 @@ Her katman bir öncekinin çıktısını iyileştirir. Bir katman çökerse bir 
 ### 2.2. Backend (Python)
 | Paket | Ne için | Windows'ta durum | Lisans |
 |---|---|---|---|
-| `torch` (CUDA) | Fitting, VGGT | ✅ Hazır wheel. GPU: `pip install torch --index-url https://download.pytorch.org/whl/cu124` · CPU: `pip install torch` | BSD-3 |
+| `torch` (CUDA) | Fitting, VGGT | ✅ Hazır wheel. GPU: `pip install torch --index-url https://download.pytorch.org/whl/cu128` · CPU: `pip install torch` | BSD-3 |
 | `mediapipe` | Yüz noktaları, iris, baş açısı | ✅ `pip install mediapipe` | Apache 2.0 |
 | `opencv-python` | Bulanıklık, inpaint, görüntü işleme | ✅ | Apache 2.0 |
 | `open3d` | Görünürlük (raycasting), mesh araçları | ✅ `pip install open3d` | MIT |
@@ -80,8 +80,8 @@ py -3.11 -m venv .venv
 .venv\Scripts\activate
 python -m pip install --upgrade pip
 
-:: 3) PyTorch (GPU varsa cu124, yoksa ikinci satır)
-pip install torch --index-url https://download.pytorch.org/whl/cu124
+:: 3) PyTorch (GPU varsa cu128, yoksa ikinci satır)
+pip install torch --index-url https://download.pytorch.org/whl/cu128
 :: pip install torch
 
 :: 4) Diğer paketler

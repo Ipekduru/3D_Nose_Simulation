@@ -11,6 +11,8 @@ from __future__ import annotations
 
 
 def build(verts) -> dict:
-    # TODO(C): FLAME burun köşe indeksleri (FLAME_masks.pkl "nose" + elle seçim) →
-    #          dorsum, tip, alar_base, nose_all ... ; anchors: tip, subnasale, radix, dorsum_hump
+    # TODO(C): Burun bölgelerini ortalama kafadan GEOMETRİYLE kendimiz tanımla (burun ucuna uzaklık,
+    #          öne çıkıklık, orta çizgiye uzaklık) → nose_all, dorsum, tip, alar_base ...;
+    #          anchors: tip, subnasale, radix, dorsum_hump.
+    #          FLAME_masks.pkl ticari değil: listeyi buraya kopyalama. Kullanılırsa README'de ❌.
     return {"anchors": {}, "regions": {}}

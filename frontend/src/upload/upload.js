@@ -2,10 +2,10 @@
 // TODO(C): her alana örnek poz çizimi; seçilen fotoğrafın küçük önizlemesi.
 const SLOTS = [
   { name: 'front', label: 'Ön (yüz kameraya dönük)', required: true, accept: 'image/*' },
-  { name: 'right45', label: 'Sağ çapraz (~45°)', required: true, accept: 'image/*' },
-  { name: 'left45', label: 'Sol çapraz (~45°)', required: true, accept: 'image/*' },
-  { name: 'right90', label: 'Sağ profil (isteğe bağlı)', required: false, accept: 'image/*' },
-  { name: 'left90', label: 'Sol profil (isteğe bağlı)', required: false, accept: 'image/*' },
+  { name: 'right45', label: 'Sağ çapraz: başınızı sağa ~45° çevirin', required: true, accept: 'image/*' },
+  { name: 'left45', label: 'Sol çapraz: başınızı sola ~45° çevirin', required: true, accept: 'image/*' },
+  { name: 'right90', label: 'Sağ profil: başınızı tam sağa çevirin (isteğe bağlı)', required: false, accept: 'image/*' },
+  { name: 'left90', label: 'Sol profil: başınızı tam sola çevirin (isteğe bağlı)', required: false, accept: 'image/*' },
   { name: 'video', label: 'Kısa video, 5–10 sn (isteğe bağlı)', required: false, accept: 'video/*' },
 ];
 

@@ -21,13 +21,18 @@ Kamera hedefi: burun ucu (`regions.json → anchors.tip`). Mesafe ve FOV sabit, 
 | id | Ad | Kamera yönü (azimut, yükseklik) |
 |---|---|---|
 | `front` | Ön | (0°, 0°) |
-| `right45` | Sağ çapraz | kişinin **sağ** yanağını gösterir: (−45°, 0°) |
-| `right90` | Sağ profil | (−90°, 0°) |
-| `left45` | Sol çapraz | (+45°, 0°) |
-| `left90` | Sol profil | (+90°, 0°) |
+| `right45` | Sağ çapraz: baş **sağa** dönük, **sol** yanak görünür | (+45°, 0°) |
+| `right90` | Sağ profil: baş sağa dönük, sol yüz yarısı görünür | (+90°, 0°) |
+| `left45` | Sol çapraz: baş **sola** dönük, **sağ** yanak görünür | (−45°, 0°) |
+| `left90` | Sol profil: baş sola dönük, sağ yüz yarısı görünür | (−90°, 0°) |
 | `bottom` | Alt | (0°, −65°), alttan yukarı bakar |
 
-Azimut +Y etrafında, +Z'den +X'e doğru pozitif. **Yapılacak:** Geliştirme setindeki "sağ çapraz" fotoğrafının bu tanıma uyduğunu doğrulayın; uymuyorsa yalnız bu tabloyu değiştirin.
+Azimut +Y etrafında, +Z'den +X'e doğru pozitif. Tanım yarışma raporundan: "Sağ çapraz: baş sağa yaklaşık 45° dönük" (4.1) ve görünüm tablosu "Sağ çapraz +45°, Sağ profil +90°, Sol çapraz −45°" (6.1). Ekip testinde baş kendi sağına dönünce MediaPipe yaw ≈ −41° ölçüldü.
+
+- **MediaPipe yaw işareti azimutun tersidir.** Oturtmada kamera başlangıcı: `azimut = −yaw` (etikete bakmadan).
+- **Yön etiketten değil yaw'ın işaretinden bulunur.** Etiket ters gelirse akış durmaz; yalnız iki çapraz fotoğraf aynı tarafa dönükse uyarı verilir.
+- Tam profilde (±90°) MediaPipe yüz bulamaz. Profil fotoğrafı "yüz yok" diye reddedilmez; açı etiketten alınır, burun çizgisi siluetten (MediaPipe Image Segmenter) çıkarılır.
+- **Yapılacak:** Geliştirme seti gelince organizasyonun "sağ çapraz" fotoğrafının aynı anlamda olduğunu bir kez kontrol edin.
 
 ## 4. Fotoğraf girdi adları
 `front`, `right45`, `left45` (zorunlu) · `right90`, `left90`, `video` (isteğe bağlı). API alanları, `data/<kişi>/` dosya adları ve kod sözlük anahtarları aynı adı kullanır: `data/kisi1/front.jpg`.
