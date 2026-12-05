@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node tests/tools.test.mjs ../outputs/template"
   },
   "dependencies": {
     "three": "^0.170.0"

@@ -1,0 +1,99 @@
+// Burun araçları ölçek ve güvenlik testi (CONTRACT §7). Sahibi: C.
+// Kullanım (frontend/ içinden):  npm test            → ../outputs/template
+//                                node tests/tools.test.mjs ../outputs/<job_id>
+// Önce şablon üretilir: backend/ içinden  py -3.11 -m scripts.build_regions --glb ..\outputs\template
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { TOOLS, applyTools } from '../src/tools/tools.js';
+
+const dir = process.argv[2] ?? '../outputs/template';
+const regions = JSON.parse(readFileSync(join(dir, 'regions.json'), 'utf8'));
+const base = readGlbPositions(join(dir, 'model.glb'));
+
+const TOL_MM = 0.01;
+let failed = 0;
+const check = (name, got, want, unit = 'mm') => {
+  const ok = Math.abs(got - want) <= TOL_MM;
+  if (!ok) failed++;
+  console.log(`${ok ? '✓' : '✗'} ${name}: ${got.toFixed(3)} ${unit} (beklenen ${want})`);
+};
+
+// Dayanak konumlarından köşe indeksi
+const idx = {};
+for (const [k, p] of Object.entries(regions.anchors)) {
+  let best = -1, bd = Infinity;
+  for (let i = 0; i < base.length; i += 3) {
+    const d = (base[i] - p[0]) ** 2 + (base[i + 1] - p[1]) ** 2 + (base[i + 2] - p[2]) ** 2;
+    if (d < bd) { bd = d; best = i / 3; }
+  }
+  idx[k] = best;
+}
+const P = (arr, k) => [arr[idx[k] * 3], arr[idx[k] * 3 + 1], arr[idx[k] * 3 + 2]];
+const mm = (m) => m * 1000;
+const run = (values) => applyTools(base, regions, values);
+
+// 1) Ölçek: her araç tek başına
+let out = run({ dorsal_hump: -2 });
+check('Kemer −2 → dorsum_hump z', mm(P(out, 'dorsum_hump')[2] - P(base, 'dorsum_hump')[2]), -2);
+
+out = run({ tip_projection: 3 });
+check('Uç çıkıklığı +3 → tip z', mm(P(out, 'tip')[2] - P(base, 'tip')[2]), 3);
+
+const ang = (arr) => {
+  const t = P(arr, 'tip'), s = P(arr, 'subnasale');
+  return Math.atan2(t[1] - s[1], t[2] - s[2]) * 180 / Math.PI;
+};
+out = run({ tip_rotation: 10 });
+check('Kalkıklık +10° → uç açısı', ang(out) - ang(base), 10, '°');
+check('Kalkıklık → subnasale (pivot) hareketi', mm(Math.hypot(...P(out, 'subnasale').map((v, i) => v - P(base, 'subnasale')[i]))), 0);
+
+const widthCase = (tool, l, r, value) => {
+  const o = run({ [tool]: value });
+  const w0 = P(base, l)[0] - P(base, r)[0];
+  const w1 = P(o, l)[0] - P(o, r)[0];
+  check(`${tool} ${value > 0 ? '+' : ''}${value} → ${l}–${r} genişliği`, mm(w1 - w0), value);
+  const dl = mm(P(o, l)[0] - P(base, l)[0]);
+  const dr = mm(P(o, r)[0] - P(base, r)[0]);
+  check(`${tool} simetri (sol + sağ hareket)`, dl + dr, 0);
+};
+widthCase('tip_width', 'tip_l', 'tip_r', -2);
+widthCase('alar_base_width', 'alar_l', 'alar_r', -4);
+widthCase('dorsum_width', 'dorsum_l', 'dorsum_r', 2);
+
+// 2) Güvenlik: bütün araçlar uç değerlerde
+const inNose = new Set(regions.regions.nose_all.indices);
+for (const pick of ['min', 'max']) {
+  const values = Object.fromEntries(TOOLS.map((t) => [t.id, t[pick]]));
+  const o = run(values);
+  let moved = 0, nan = 0;
+  for (let i = 0; i < base.length; i++) {
+    if (!Number.isFinite(o[i])) nan++;
+    else if (!inNose.has(Math.floor(i / 3)) && o[i] !== base[i]) moved++;
+  }
+  const ok = moved === 0 && nan === 0;
+  if (!ok) failed++;
+  console.log(`${ok ? '✓' : '✗'} Bütün araçlar ${pick}: burun dışında hareket eden ${moved}, geçersiz değer ${nan}`);
+}
+
+// 3) Orijinal dizi değişmemeli
+const copy = base.slice();
+run({ dorsal_hump: -4, tip_rotation: 15 });
+const same = copy.every((v, i) => v === base[i]);
+if (!same) failed++;
+console.log(`${same ? '✓' : '✗'} applyTools orijinal diziyi değiştirmiyor`);
+
+console.log(failed ? `\n${failed} kontrol BAŞARISIZ` : '\nBütün kontroller geçti');
+process.exit(failed ? 1 : 0);
+
+// --- GLB'den ilk mesh'in POSITION dizisini okur (glTF 2.0, gömülü buffer) ---
+function readGlbPositions(path) {
+  const buf = readFileSync(path);
+  const jsonLen = buf.readUInt32LE(12);
+  const gltf = JSON.parse(buf.subarray(20, 20 + jsonLen).toString('utf8'));
+  const binStart = 20 + jsonLen + 8;
+  const acc = gltf.accessors[gltf.meshes[0].primitives[0].attributes.POSITION];
+  const view = gltf.bufferViews[acc.bufferView];
+  const start = binStart + (view.byteOffset ?? 0) + (acc.byteOffset ?? 0);
+  const ab = buf.buffer.slice(buf.byteOffset + start, buf.byteOffset + start + acc.count * 12);
+  return new Float32Array(ab);
+}

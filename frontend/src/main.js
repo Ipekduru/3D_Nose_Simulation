@@ -12,30 +12,68 @@ const viewer = createViewer($('viewer'));
 const compare = createCompare(viewer);
 let basePositions = null;
 
-// Geçen süre (F18, rapor 7.1)
+// Görüntüleyici üstündeki katman: boş durum, ilerleme, hata (rapor 7.1, 7.4)
+function overlay(kind, title = '', sub = '') {
+  const o = $('overlay');
+  o.hidden = kind === 'none';
+  o.dataset.kind = kind;
+  o.querySelector('.spinner').hidden = kind !== 'busy';
+  o.querySelector('.bar').hidden = kind !== 'busy';
+  o.querySelector('.overlay-title').textContent = title;
+  o.querySelector('.overlay-sub').textContent = sub;
+}
+
+// Geçen süre (F18, rapor 7.1): başlıkta ve ilerleme katmanında
 let timerId = null;
 function startTimer() {
   const t0 = performance.now();
-  timerId = setInterval(() => { $('timer').textContent = `${((performance.now() - t0) / 1000).toFixed(1)} sn`; }, 100);
+  const tick = () => {
+    const sec = ((performance.now() - t0) / 1000).toFixed(1).replace('.', ',');
+    $('timer').textContent = `${sec} sn`;
+    overlay('busy', 'Model oluşturuluyor…', `Geçen süre: ${sec} sn · genellikle 1 dakikadan kısa sürer`);
+  };
+  tick();
+  timerId = setInterval(tick, 100);
 }
 function stopTimer() { clearInterval(timerId); }
 
+async function showJob(job) {
+  const regions = await getJSON(job.regions_url);
+  await viewer.load(job.glb_url, regions.anchors);
+  basePositions = viewer.getMesh()?.geometry.attributes.position.array.slice() ?? null;
+  setJob(job, regions);
+}
+
+// Geliştirme kısayolu: http://localhost:5173/?job=template → outputs/template/ (scripts.build_regions --glb)
+const devJob = new URLSearchParams(location.search).get('job');
+if (devJob) {
+  showJob({ job_id: devJob, mode: 'dev', glb_url: `/api/files/${devJob}/model.glb`, regions_url: `/api/files/${devJob}/regions.json`, warnings: [] })
+    .then(() => { overlay('none'); $('status').textContent = `Geliştirme modeli: ${devJob}`; })
+    .catch((e) => { overlay('error', 'Geliştirme modeli açılamadı', `outputs/${devJob}/ bulunamadı.`); console.error(e); });
+}
+
 const upload = createUpload($('upload-panel'), async (files) => {
   $('status').textContent = 'Model oluşturuluyor…';
+  upload.setBusy(true);
   startTimer();
   try {
     const job = await reconstruct(files);
-    const regions = await getJSON(job.regions_url);
-    await viewer.load(job.glb_url, regions.anchors);
-    basePositions = viewer.getMesh()?.geometry.attributes.position.array.slice() ?? null;
-    setJob(job, regions);
-    $('status').textContent = `Hazır (${job.total_sec} sn, mod: ${job.mode})` + (job.warnings.length ? ' · ' + job.warnings.join(' ') : '');
+    await showJob(job);
+    overlay('none');
+    $('status').textContent = `Hazır: ${String(job.total_sec).replace('.', ',')} sn` + (job.warnings.length ? ' · ' + job.warnings.join(' ') : '');
   } catch (e) {
-    if (e.status === 422) { upload.showErrors(e.detail); $('status').textContent = 'Bazı fotoğraflar uygun değil.'; }
-    else $('status').textContent = 'Bir hata oluştu, tekrar deneyin.';
+    if (e.status === 422) {
+      upload.showErrors(e.detail);
+      overlay('error', 'Bazı fotoğraflar uygun değil', 'Kırmızı uyarısı olan fotoğrafları değiştirip tekrar deneyin.');
+      $('status').textContent = 'Bazı fotoğraflar uygun değil.';
+    } else {
+      overlay('error', 'Model oluşturulamadı', 'Bir hata oluştu. Lütfen tekrar deneyin.');
+      $('status').textContent = 'Bir hata oluştu, tekrar deneyin.';
+    }
     console.error(e);
   } finally {
     stopTimer();
+    upload.setBusy(false);
   }
 });
 
@@ -58,7 +96,10 @@ for (const t of TOOLS) {
   const input = div.querySelector('input');
   input.addEventListener('pointerdown', () => viewer.setView(t.view)); // F7: araca göre kamera
   input.addEventListener('change', () => setValue(t.id, Number(input.value)));
-  input.addEventListener('input', () => { div.querySelector('[data-val]').textContent = `${input.value} ${t.unit}`; });
+  input.addEventListener('input', () => {  // sürüklerken anlık önizleme (geçmişe yazılmaz)
+    div.querySelector('[data-val]').textContent = `${input.value} ${t.unit}`;
+    redraw({ ...state.values, [t.id]: Number(input.value) });
+  });
   t.el = div;
   $('tools').appendChild(div);
 }
@@ -78,11 +119,15 @@ onChange((s) => {
     input.value = s.values[t.id];
     t.el.querySelector('[data-val]').textContent = `${s.values[t.id]} ${t.unit}`;
   }
+  redraw(s.values);
+});
+
+function redraw(values) {
   const mesh = viewer.getMesh();
-  if (!mesh || !basePositions || !s.regions) return;
-  mesh.geometry.attributes.position.array.set(applyTools(basePositions, s.regions, s.values));
+  if (!mesh || !basePositions || !state.regions) return;
+  mesh.geometry.attributes.position.array.set(applyTools(basePositions, state.regions, values));
   mesh.geometry.attributes.position.needsUpdate = true;
   mesh.geometry.computeVertexNormals();
-});
+}
 
 void compare;

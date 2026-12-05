@@ -8,6 +8,14 @@ export async function reconstruct(files) {
   return body;
 }
 
+export async function checkPhotos(files) {
+  const form = new FormData();
+  for (const [name, file] of Object.entries(files)) if (file) form.append(name, file);
+  const res = await fetch('/api/check', { method: 'POST', body: form });
+  if (!res.ok) throw new Error(`check: ${res.status}`);
+  return res.json();
+}
+
 export async function getJSON(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${url}: ${res.status}`);

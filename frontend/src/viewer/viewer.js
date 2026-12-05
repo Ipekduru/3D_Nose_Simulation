@@ -58,6 +58,14 @@ export function createViewer(container) {
     const gltf = await new GLTFLoader().loadAsync(url);
     if (model) scene.remove(model);
     model = gltf.scene;
+    // glTF'te metalik değer verilmezse 1 sayılır; ortam haritası olmadan model kararır → deri gibi mat yap
+    model.traverse((o) => {
+      if (!o.isMesh) return;
+      for (const m of [].concat(o.material)) {
+        if ('metalness' in m) m.metalness = 0;
+        if ('roughness' in m) m.roughness = 0.75;
+      }
+    });
     scene.add(model);
     target = anchors.tip ? new THREE.Vector3(...anchors.tip) : new THREE.Box3().setFromObject(model).getCenter(new THREE.Vector3());
     setView('front');

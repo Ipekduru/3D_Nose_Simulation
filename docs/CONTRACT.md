@@ -65,15 +65,28 @@ Fotoğraf uygunsuzsa `422` ve `{"detail": {"photos": {...}}}` (§5'teki `/api/ch
 {
   "units": "m",
   "vertex_count": 5118,
-  "anchors": {"tip": [0, 0, 0], "subnasale": [0, 0, 0], "radix": [0, 0, 0], "dorsum_hump": [0, 0, 0]},
+  "anchors": {"tip": [0, 0, 0], "radix": [0, 0, 0], "subnasale": [0, 0, 0], "dorsum_hump": [0, 0, 0],
+              "dorsum_l": [0, 0, 0], "dorsum_r": [0, 0, 0], "tip_l": [0, 0, 0], "tip_r": [0, 0, 0],
+              "alar_l": [0, 0, 0], "alar_r": [0, 0, 0]},
   "regions": {
-    "dorsum":    {"indices": [1, 2, 3], "weights": [1.0, 0.8, 0.2]},
-    "tip":       {"indices": [], "weights": []},
-    "alar_base": {"indices": [], "weights": []},
-    "nose_all":  {"indices": [], "weights": []}
+    "nose_all":     {"indices": [1, 2, 3], "weights": [1.0, 0.8, 0.2]},
+    "dorsum":       {"indices": [], "weights": []},
+    "dorsum_sides": {"indices": [], "weights": []},
+    "tip":          {"indices": [], "weights": []},
+    "alar_base":    {"indices": [], "weights": []}
   }
 }
 ```
+- Bölgeler `backend/scripts/build_regions.py` ile FLAME şablonundan geometriyle üretilir → `backend/core/nose_regions.json` (FLAME köşe indeksleri, repoda). Kişiye göre değişmez; dayanakların konumu kişinin mesh'inden okunur.
+- `_l` = +X tarafı (kişinin solu), `_r` = −X tarafı.
+
+| Bölge | Kullanan araç | Ağırlık 1 olan dayanak |
+|---|---|---|
+| `nose_all` | sınır: hiçbir araç bunun dışını oynatmaz | bütün dayanaklar |
+| `dorsum` | `dorsal_hump` | `dorsum_hump` |
+| `dorsum_sides` | `dorsum_width` | `dorsum_l`, `dorsum_r` |
+| `tip` | `tip_projection`, `tip_rotation` (pivot `subnasale`), `tip_width` | `tip`, `tip_l`, `tip_r` |
+| `alar_base` | `alar_base_width` | `alar_l`, `alar_r` |
 - **İndeksler GLB'deki köşe sırasına göredir, FLAME sırasına göre değil.** UV dikişlerinde köşeler çoğaldığı için GLB'de 5023'ten fazla köşe olur. `regions.py` bölgeleri FLAME'de tanımlar, `export.py` bunları GLB sırasına çevirir. Dışa aktarmada `trimesh` ile `process=False` kullanılır (köşeler birleştirilmez, sıra bozulmaz).
 - Ağırlık 0–1. Bölge merkezinde 1, kenara doğru smoothstep ile 0.
 - Bölge adları serbest, araçlar ihtiyaç duydukça eklenir. Yeni bölge ekleyen bu tabloya bir satır yazar.
@@ -97,6 +110,8 @@ Fotoğraf uygunsuzsa `422` ve `{"detail": {"photos": {...}}}` (§5'teki `/api/ch
 | `supratip` | Uç üstü çukurluğu | mm | −2 / +2 | `right90` | Ek |
 
 **Ölçek kuralı:** Bölge merkezindeki dayanak köşesi kaydırıcıdaki değer kadar yer değiştirir (ağırlık = 1). Test: `dorsal_hump = −2` iken `anchors.dorsum_hump` noktası z ekseninde tam 2 mm geri gider.
+
+**Genişlik kuralı:** Genişlik araçlarında değer **toplam genişlik** değişimidir; her taraf değerin yarısı kadar hareket eder. Yanal hareket `değer/2 × clamp(x / x_ref, −1, 1) × ağırlık`; `x_ref` o taraftaki dayanağın orta çizgiye uzaklığıdır (orta çizgi hareket etmez, yüzey ortadan yırtılmaz). Test: `alar_base_width = −4` iken `alar_l` ile `alar_r` arası x mesafesi tam 4 mm azalır.
 
 ## 8. Değişiklik JSON'u (dışa aktarma, F12)
 ```json
