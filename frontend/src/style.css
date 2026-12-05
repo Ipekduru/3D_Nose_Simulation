@@ -22,7 +22,7 @@
   --danger-soft: #FDECEA;
   --warn: #7A4A00;
   --warn-soft: #FFF3D6;
-  --viewer: #E9EDEC;
+  --viewer: #1E2726;           /* 3B sahne arka planı: koyu, ten rengi öne çıkar (viewer.js ile aynı) */
   --focus: 0 0 0 3px var(--surface), 0 0 0 5px var(--primary-strong);
   --shadow: 0 1px 2px rgba(16, 40, 36, 0.04), 0 8px 24px rgba(16, 40, 36, 0.06);
 
@@ -162,7 +162,7 @@ details[open] > summary::before { transform: rotate(45deg); }
 .stage[data-mode="split"] .pill-after { position: absolute; left: calc(50% + 0px); }
 .stage[data-mode="curtain"] .pill-after { margin-left: auto; }
 .stage[data-mode="single"] .pill-before { display: none; }
-.split-line { display: none; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; margin-left: -1px; background: var(--surface); pointer-events: none; }
+.split-line { display: none; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; margin-left: -1px; background: rgba(255,255,255,0.45); pointer-events: none; }
 .stage[data-mode="split"] .split-line { display: block; }
 .curtain-handle { position: absolute; top: 0; bottom: 0; width: 44px; margin-left: -22px; cursor: ew-resize; touch-action: none; }
 .curtain-handle::before { content: ""; position: absolute; top: 0; bottom: 0; left: 21px; width: 2px; background: var(--surface); box-shadow: 0 0 0 1px rgba(0,0,0,0.06); }

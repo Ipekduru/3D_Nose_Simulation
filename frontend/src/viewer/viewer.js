@@ -70,7 +70,7 @@ export function createViewer(container) {
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xe9edec);   // CSS --viewer
+  scene.background = new THREE.Color(0x1e2726);   // CSS --viewer (koyu)
   // Doku fotoğraftaki ışığı zaten taşıyor: sahne ışığı yüzün önünü dokunun kendi rengine yakın göstermeli,
   // yalnız şekil değişikliği okunacak kadar gölge eklemeli (eski 2.0 / 1.0 yüzü ~%60–70 parlaklıkta gösteriyordu).
   scene.add(new THREE.HemisphereLight(0xffffff, 0xb4b4b4, 3.0));
