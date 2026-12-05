@@ -1,0 +1,15 @@
+// Arka uç çağrıları (CONTRACT §5)
+export async function reconstruct(files) {
+  const form = new FormData();
+  for (const [name, file] of Object.entries(files)) if (file) form.append(name, file);
+  const res = await fetch('/api/reconstruct', { method: 'POST', body: form });
+  const body = await res.json();
+  if (!res.ok) throw Object.assign(new Error('reconstruct failed'), { status: res.status, detail: body.detail });
+  return body;
+}
+
+export async function getJSON(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url}: ${res.status}`);
+  return res.json();
+}

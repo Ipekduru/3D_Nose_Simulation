@@ -1,0 +1,120 @@
+# Ortak Sözleşme (CONTRACT)
+
+> Herkesin kodu bu dosyaya göre yazılır. Değiştirmek gerekirse önce ekibe söyle, sonra burayı güncelle.
+
+## 1. Birimler
+| Yer | Uzunluk | Açı |
+|---|---|---|
+| Arka uç (FLAME, fitting, GLB) | **metre** | radyan |
+| Arayüz (kaydırıcı, JSON, ekranda) | **mm** | **derece** |
+
+Dönüşüm yalnız arayüzde yapılır: `metre = mm / 1000`. glTF standardı zaten metredir.
+
+## 2. Koordinat sistemi (kanonik poz)
+- Sağ el kuralı. **+Y yukarı**, **+Z yüzün baktığı yön** (ön görünümde kameraya doğru), **+X kişinin solu** (ön görünümde ekranın sağı).
+- Orta çizgi düzlemi **x = 0**. Simetrik araçlar buna göre çalışır. Hizalamadan (ROADMAP 2.2) sonra GLB bu pozda çıkar.
+- FLAME'in kendi eksenleri farklıysa `export.py` kanonik poza çevirir. Arayüz hiçbir zaman eksen düzeltmesi yapmaz.
+
+## 3. Standart görünümler
+Kamera hedefi: burun ucu (`regions.json → anchors.tip`). Mesafe ve FOV sabit, öncesi/sonrası aynı kamera.
+
+| id | Ad | Kamera yönü (azimut, yükseklik) |
+|---|---|---|
+| `front` | Ön | (0°, 0°) |
+| `right45` | Sağ çapraz | kişinin **sağ** yanağını gösterir: (−45°, 0°) |
+| `right90` | Sağ profil | (−90°, 0°) |
+| `left45` | Sol çapraz | (+45°, 0°) |
+| `left90` | Sol profil | (+90°, 0°) |
+| `bottom` | Alt | (0°, −65°), alttan yukarı bakar |
+
+Azimut +Y etrafında, +Z'den +X'e doğru pozitif. **Yapılacak:** Geliştirme setindeki "sağ çapraz" fotoğrafının bu tanıma uyduğunu doğrulayın; uymuyorsa yalnız bu tabloyu değiştirin.
+
+## 4. Fotoğraf girdi adları
+`front`, `right45`, `left45` (zorunlu) · `right90`, `left90`, `video` (isteğe bağlı). API alanları, `data/<kişi>/` dosya adları ve kod sözlük anahtarları aynı adı kullanır: `data/kisi1/front.jpg`.
+
+## 5. API
+| Uç | Girdi | Çıktı |
+|---|---|---|
+| `GET /api/health` | — | `{"ok": true, "flame_ready": bool, "vggt": bool}` |
+| `POST /api/check` | multipart, §4'teki alanlar | `{"photos": {"front": {"ok": bool, "yaw_deg": float, "blur": float, "messages": [str]}}, "ok": bool}` |
+| `POST /api/reconstruct` | multipart, §4'teki alanlar | §5.1 |
+| `GET /api/files/<job_id>/<dosya>` | — | `model.glb`, `regions.json`, `texture.png` vb. |
+
+### 5.1. `/api/reconstruct` cevabı
+```json
+{
+  "job_id": "20261205-160501-ab12",
+  "mode": "full | safe | placeholder",
+  "glb_url": "/api/files/<job_id>/model.glb",
+  "regions_url": "/api/files/<job_id>/regions.json",
+  "timings": {"check": 0.4, "landmarks": 0.3, "fit": 8.1, "...": 0},
+  "total_sec": 21.7,
+  "warnings": ["Sol çapraz fotoğraf biraz bulanık."],
+  "fallbacks": ["nose_vggt: CUDA out of memory → nose_contour çıktısı kullanıldı"]
+}
+```
+Fotoğraf uygunsuzsa `422` ve `{"detail": {"photos": {...}}}` (§5'teki `/api/check` biçimi). Uyarı metinleri **teknik olmayan Türkçe**.
+
+## 6. `regions.json`
+```json
+{
+  "units": "m",
+  "vertex_count": 5118,
+  "anchors": {"tip": [0, 0, 0], "subnasale": [0, 0, 0], "radix": [0, 0, 0], "dorsum_hump": [0, 0, 0]},
+  "regions": {
+    "dorsum":    {"indices": [1, 2, 3], "weights": [1.0, 0.8, 0.2]},
+    "tip":       {"indices": [], "weights": []},
+    "alar_base": {"indices": [], "weights": []},
+    "nose_all":  {"indices": [], "weights": []}
+  }
+}
+```
+- **İndeksler GLB'deki köşe sırasına göredir, FLAME sırasına göre değil.** UV dikişlerinde köşeler çoğaldığı için GLB'de 5023'ten fazla köşe olur. `regions.py` bölgeleri FLAME'de tanımlar, `export.py` bunları GLB sırasına çevirir. Dışa aktarmada `trimesh` ile `process=False` kullanılır (köşeler birleştirilmez, sıra bozulmaz).
+- Ağırlık 0–1. Bölge merkezinde 1, kenara doğru smoothstep ile 0.
+- Bölge adları serbest, araçlar ihtiyaç duydukça eklenir. Yeni bölge ekleyen bu tabloya bir satır yazar.
+
+## 7. Burun araçları
+`frontend/src/tools/tools.js` içindeki `TOOLS` tablosu tek kaynaktır.
+
+| id | Ad | Birim | Aralık | Referans görünüm | Seviye |
+|---|---|---|---|---|---|
+| `dorsal_hump` | Burun sırtı kemeri | mm | −4 / +2 | `right90` | Temel |
+| `tip_projection` | Burun ucu çıkıklığı | mm | −4 / +4 | `right90` | Temel |
+| `tip_rotation` | Burun ucu kalkıklığı | deg | −15 / +15 | `right90` | Temel |
+| `tip_width` | Burun ucu genişliği | mm | −3 / +1 | `front` | Temel |
+| `alar_base_width` | Kanat tabanı genişliği | mm | −4 / +2 | `bottom` | Temel |
+| `dorsum_width` | Burun sırtı genişliği | mm | −2 / +2 | `front` | Temel |
+| `radix` | Burun kökü | mm | −3 / +3 | `right90` | Ek |
+| `length` | Burun uzunluğu | mm | −5 / +5 | `right90` | Ek |
+| `columella_show` | Delikler arası köprü | mm | −3 / +3 | `right90` | Ek |
+| `alar_flare` | Kanat açıklığı | mm | −2 / +2 | `bottom` | Ek |
+| `deviation` | Eğrilik düzeltme | % | 0 / 100 | `front` | Ek |
+| `supratip` | Uç üstü çukurluğu | mm | −2 / +2 | `right90` | Ek |
+
+**Ölçek kuralı:** Bölge merkezindeki dayanak köşesi kaydırıcıdaki değer kadar yer değiştirir (ağırlık = 1). Test: `dorsal_hump = −2` iken `anchors.dorsum_hump` noktası z ekseninde tam 2 mm geri gider.
+
+## 8. Değişiklik JSON'u (dışa aktarma, F12)
+```json
+{
+  "version": 1,
+  "job_id": "20261205-160501-ab12",
+  "exported_at": "2026-12-06T12:41:00+03:00",
+  "units": {"length": "mm", "angle": "deg"},
+  "values":  {"dorsal_hump": -2.0, "tip_rotation": 5.0},
+  "history": [{"tool": "dorsal_hump", "from": 0, "to": -2.0, "t": "2026-12-06T12:40:10+03:00"}]
+}
+```
+`values` yalnız sıfırdan farklı araçları içerir. GLB **düzenlenmemiş** modeldir; düzenlenmiş hâl bu JSON'dan yeniden üretilir.
+
+## 9. Ara çıktılar (`outputs/<job_id>/`)
+| Dosya | Yazan adım | İçerik |
+|---|---|---|
+| `input/` | API | yüklenen fotoğraflar (git'e girmez) |
+| `check.npz`, `landmarks.npz` | 1 | noktalar (piksel), iris, yaw |
+| `fit.npz` | 2 | `verts` (5023×3, m), `betas`, `cams` |
+| `nose_contour.npz`, `nose_vggt.npz` | 3a, 3b | `verts` |
+| `texture.npz` + `texture.png` | 4 | UV doku |
+| `regions.json`, `model.glb` | 5 | arayüze gidenler |
+| `timings.json` | pipeline | adım süreleri |
+
+Bir adım üzerinde çalışan kişi önceki adımları yeniden çalıştırmaz: `python -m scripts.time_run data/kisi1 --job kisi1 --from texture`.

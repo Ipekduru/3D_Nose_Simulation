@@ -1,0 +1,40 @@
+# Kişisel veri ve büyük dosyalar repoya GİRMEZ (yarışma raporu 10.4)
+assets/*
+!assets/README.md
+data/*
+!data/README.md
+outputs/*
+!outputs/README.md
+
+# Yüz fotoğrafı / video / model hangi klasörde olursa olsun
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.mp4
+*.mov
+*.glb
+*.obj
+*.npz
+*.pkl
+*.task
+*.pt
+*.safetensors
+# Arayüz ikonları vb. için istisna
+!frontend/public/**
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Node
+node_modules/
+dist/
+
+# Sistem
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

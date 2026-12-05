@@ -1,0 +1,17 @@
+/* Rapor 7.4: sade, model en büyük alan, büyük ve net kontroller */
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, sans-serif; background: #f4f4f2; color: #1d1d1b; }
+header { display: flex; gap: 16px; align-items: baseline; padding: 10px 16px; background: #fff; border-bottom: 1px solid #ddd; }
+header h1 { font-size: 18px; margin: 0; }
+#status { color: #555; } #timer { margin-left: auto; font-variant-numeric: tabular-nums; }
+main { display: grid; grid-template-columns: 280px 1fr 300px; height: calc(100vh - 46px); }
+#upload-panel, #side { padding: 12px; overflow-y: auto; background: #fff; }
+#viewer { position: relative; min-height: 300px; }
+button { font-size: 15px; padding: 8px 12px; border-radius: 6px; border: 1px solid #bbb; background: #fff; cursor: pointer; }
+button.active { background: #1d1d1b; color: #fff; }
+.slot { border: 2px dashed #bbb; border-radius: 8px; padding: 8px; margin-bottom: 10px; }
+.slot.required::after { content: " *"; color: #c00; }
+.msg { color: #b00020; font-size: 14px; }
+.tool { margin-bottom: 14px; } .tool label { display: flex; justify-content: space-between; font-size: 14px; }
+.tool input[type=range] { width: 100%; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } #viewer { height: 60vh; } }

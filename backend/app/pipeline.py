@@ -1,0 +1,152 @@
+"""Uçtan uca akış: adımları sırayla çağırır, süre ölçer, yedek zinciri burada (tek yerde).
+
+Yedek zinciri (Kişi 1 her durumda bir model alır):
+  nose_vggt çökerse  → nose_contour çıktısı
+  nose_contour çökerse → fit çıktısı
+  çok görünümlü doku çökerse → yalnız ön fotoğraftan doku
+  FLAME dosyası yoksa → placeholder (yalnız geliştirme için)
+check / landmarks / fit çökerse model üretilemez → hata yükselir.
+"""
+from __future__ import annotations
+
+import json
+import time
+import traceback
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from app import cache, config
+
+STEPS = ["check", "landmarks", "fit", "nose_contour", "nose_vggt", "texture", "regions", "export"]
+
+
+class PhotoError(Exception):
+    """Fotoğraf uygunsuz. detail = /api/check biçimi (CONTRACT §5)."""
+
+    def __init__(self, detail: dict):
+        super().__init__("photo check failed")
+        self.detail = detail
+
+
+@dataclass
+class Result:
+    job_id: str
+    mode: str  # full | safe | placeholder
+    timings: dict = field(default_factory=dict)
+    warnings: list = field(default_factory=list)
+    fallbacks: list = field(default_factory=list)
+
+    def to_json(self) -> dict:
+        return {
+            "job_id": self.job_id,
+            "mode": self.mode,
+            "glb_url": f"/api/files/{self.job_id}/model.glb",
+            "regions_url": f"/api/files/{self.job_id}/regions.json",
+            "timings": {k: round(v, 2) for k, v in self.timings.items()},
+            "total_sec": round(sum(self.timings.values()), 2),
+            "warnings": self.warnings,
+            "fallbacks": self.fallbacks,
+        }
+
+
+_MODELS: dict = {}
+
+
+def warmup() -> None:
+    """Sunucu açılırken modelleri BİR KEZ belleğe yükle (hız bonusu için şart)."""
+    from core import landmarks, nose_vggt
+    from core.flame.model import Flame
+
+    loaders = {"landmarker": landmarks.create_landmarker}
+    if config.flame_ready():
+        loaders["flame"] = lambda: Flame(config.FLAME_NPZ, device=config.DEVICE)
+    if config.USE_VGGT:
+        loaders["vggt"] = lambda: nose_vggt.load_model(config.VGGT_MODEL, config.DEVICE)
+    for name, load in loaders.items():
+        try:
+            t = time.perf_counter()
+            _MODELS[name] = load()
+            print(f"[warmup] {name}: {time.perf_counter() - t:.1f} sn")
+        except Exception as e:  # noqa: BLE001  (henüz yazılmamış modül sunucuyu düşürmesin)
+            print(f"[warmup] {name} yüklenemedi: {type(e).__name__}: {e}")
+
+
+def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -> Result:
+    job_dir.mkdir(parents=True, exist_ok=True)
+    res = Result(job_id=job_dir.name, mode="full")
+
+    if not config.flame_ready():
+        from core import export
+        t = time.perf_counter()
+        export.placeholder(job_dir)
+        res.timings["placeholder"] = time.perf_counter() - t
+        res.mode = "placeholder"
+        res.warnings.append("FLAME dosyası yok: geliştirme için örnek model gösteriliyor.")
+        _write_timings(job_dir, res)
+        return res
+
+    skip = set(STEPS[: STEPS.index(start_from)]) if start_from else set()
+
+    def step(name: str, fn, *args, **kwargs) -> dict:
+        if name in skip:
+            cached = cache.load(job_dir, name)
+            if cached is not None:
+                return cached
+        t = time.perf_counter()
+        out = fn(*args, **kwargs)
+        res.timings[name] = time.perf_counter() - t
+        cache.save(job_dir, name, out)
+        return out
+
+    def fallback(name: str, err: Exception) -> None:
+        res.fallbacks.append(f"{name}: {type(err).__name__}: {err}")
+        res.mode = "safe"
+        traceback.print_exc()
+
+    from core import export, fit, landmarks, nose_contour, nose_vggt, photo_check, regions, texture
+
+    flame = _MODELS.get("flame")
+
+    # 1) Fotoğraf kontrolü + yüz noktaları (çökerse model yok)
+    chk = photo_check.check_all(inputs, _MODELS.get("landmarker"))
+    if not chk["ok"]:
+        raise PhotoError(chk)
+    res.warnings += [m for p in chk["photos"].values() for m in p.get("messages", []) if p.get("ok")]
+    lms = step("landmarks", landmarks.detect_all, inputs, _MODELS.get("landmarker"))
+
+    # 2) Temel kafa (çökerse model yok)
+    fitted = step("fit", fit.fit_multiview, lms, flame)
+    verts = fitted["verts"]
+
+    # 3a) Burun konturu
+    try:
+        verts = step("nose_contour", nose_contour.refine, verts, fitted, lms, inputs)["verts"]
+    except Exception as e:  # noqa: BLE001
+        fallback("nose_contour", e)
+
+    # 3b) VGGT (isteğe bağlı)
+    if config.USE_VGGT and "vggt" in _MODELS:
+        try:
+            verts = step("nose_vggt", nose_vggt.refine, verts, fitted, inputs, _MODELS["vggt"])["verts"]
+        except Exception as e:  # noqa: BLE001
+            fallback("nose_vggt", e)
+
+    # 4) Doku
+    try:
+        tex = step("texture", texture.bake, verts, flame.faces, fitted, inputs)
+    except Exception as e:  # noqa: BLE001
+        fallback("texture", e)
+        tex = step("texture", texture.bake_front_only, verts, flame.faces, fitted, inputs)
+
+    # 5) Bölgeler + GLB
+    reg = regions.build(verts)
+    t = time.perf_counter()
+    export.write(job_dir, verts, flame.faces, tex, reg)
+    res.timings["export"] = time.perf_counter() - t
+
+    _write_timings(job_dir, res)
+    return res
+
+
+def _write_timings(job_dir: Path, res: Result) -> None:
+    (job_dir / "timings.json").write_text(json.dumps(res.to_json(), ensure_ascii=False, indent=2), encoding="utf-8")

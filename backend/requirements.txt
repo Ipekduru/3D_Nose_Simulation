@@ -1,0 +1,14 @@
+# torch ayrı kurulur (GPU için): pip install torch --index-url https://download.pytorch.org/whl/cu124
+mediapipe
+opencv-python
+open3d
+trimesh
+xatlas
+pillow
+numpy
+scipy
+fastapi
+uvicorn[standard]
+python-multipart
+# VGGT (isteğe bağlı, yalnız GPU):
+# pip install git+https://github.com/facebookresearch/vggt
