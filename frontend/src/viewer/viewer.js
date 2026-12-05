@@ -109,7 +109,7 @@ export function createViewer(container) {
     if (region) {
       for (let k = 0; k < region.indices.length; k++) {
         const i = region.indices[k] * 4;
-        col.array[i] = 0x3c / 255; col.array[i + 1] = 0xce / 255; col.array[i + 2] = 0xdd / 255;   // --primary
+        col.array[i] = 0x77 / 255; col.array[i + 1] = 0xdd / 255; col.array[i + 2] = 0xe7 / 255;   // --primary
         col.array[i + 3] = 0.9 * region.weights[k];
       }
     }

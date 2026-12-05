@@ -1,13 +1,13 @@
 /* Rapor 7.4: sade, model en büyük alan, büyük ve net kontroller.
-   Renkler: --bg #F8F9FA ve --primary #3CCEDD Sena'nın seçimi (#77DDE7'nin biraz koyusu); diğerleri bunlara göre seçildi.
+   Renkler: --bg #F8F9FA ve --primary #77DDE7 Sena'nın seçimi; diğerleri bunlara göre seçildi.
    --primary açık bir renk: üstünde koyu yazı (--on-primary), beyaz zeminde yazı/çerçeve için koyusu (--primary-strong).
    Kontrast (WCAG): metin ≥ 4,5:1, kontrol kenarı ≥ 3:1; değerler yorumda. */
 :root {
   --bg: #F8F9FA;
   --surface: #FFFFFF;
-  --primary: #3CCEDD;          /* dolgu: düğme, seçili sekme, kaydırıcı, vurgu. Beyaz yazı OLMAZ (1,9:1) */
-  --on-primary: #1B2422;       /* --primary üstündeki yazı, 8,4:1 */
-  --primary-hover: #2FBCCB;    /* üstünde --on-primary 7,0:1 */
+  --primary: #77DDE7;          /* dolgu: düğme, seçili sekme, kaydırıcı, vurgu. Beyaz yazı OLMAZ (1,6:1) */
+  --on-primary: #1B2422;       /* --primary üstündeki yazı, 10,1:1 */
+  --primary-hover: #5CCFDB;    /* üstünde --on-primary 8,6:1 */
   --primary-soft: #E8F8FA;     /* üstünde --primary-strong 5,9:1 */
   --primary-strong: #0B6873;   /* beyaz zeminde yazı, odak, ince çerçeve: 6,5:1 */
   --text: #1B2422;             /* beyazda 15,9:1 */
