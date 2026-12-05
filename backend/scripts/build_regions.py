@@ -16,7 +16,9 @@ Yöntem (tüm ölçüler mm, şablon koordinatı: +Y yukarı, +Z yüzün baktı�
      öne çıkıklık > CORE_PROTRUSION; uca bağlı tek parça.
   4. nose_all: çekirdek + çevresinde FALLOFF mm yumuşak geçiş (mesh üzerinde uzaklık). Kenarda ağırlık 0
      → araçlar yüzeyi yırtmaz.
-  5. Alt bölgeler (dorsum, dorsum_sides, tip, alar_base): nose_all ağırlığıyla çarpılır; dayanak köşesinde 1.
+  5. Alt bölgeler (dorsum, dorsum_sides, tip, alar_base): çekirdek ağırlığıyla çarpılır; dayanak köşesinde 1.
+  6. Ek araç bölgeleri (F14): radix, length, columella, alar_rim, supratip, deviation (+ nose_midline listesi).
+     radix bölgesi alına doğru çekirdeğin dışına taşar; nose_all bu yüzden çekirdek ∪ radix'tir.
 """
 from __future__ import annotations
 
@@ -46,6 +48,18 @@ DORSUM_SIDE_X = 6.0        # sırt genişliği dayanakları ±6 mm
 TIP_CORE_R, TIP_EDGE_R = 8.5, 15.0   # çekirdek ±6 mm uç genişliği dayanaklarını kapsar
 TIP_SIDE_X = 6.0           # uç genişliği dayanakları ±6 mm
 ALAR_INNER_X = 6.0         # kanat tabanı bölgesi orta çizgiden bu kadar uzakta başlar
+# Ek araçlar (F14)
+RADIX_CORE_R, RADIX_EDGE_R = 4.0, 13.0      # kökten mesh üzerinde uzaklık; göz kapağına ulaşmaz
+SUPRATIP_ABOVE = 7.0                         # uç üstü noktası: uçtan bu kadar yukarıda, orta çizgide
+SUPRATIP_CORE_R, SUPRATIP_EDGE_R = 2.5, 8.0  # uç (8,3 mm) ve kemer etkilenmez
+COLUMELLA_AT = 0.35                          # kolumella noktası: subnasale→uç arasının %35'i
+COLUMELLA_CORE_R, COLUMELLA_EDGE_R = 2.0, 7.0
+COLUMELLA_CORE_X, COLUMELLA_EDGE_X = 2.5, 5.5  # burun deliklerinin iç duvarı yumuşak geçişte
+FLARE_DEPTH = 7.0          # kanat açıklığı noktası kanat tabanından en az bu kadar önde (z)
+FLARE_CORE_Y, FLARE_EDGE_Y = 3.0, 9.0
+LENGTH_KEEP_X = (8.0, 15.0)  # uzunluk: uç altında bu yanal aralıkta kanat tabanına doğru sabitlenir
+GLABELLA_ABOVE = 20.0      # yüz orta çizgisi: kökün 20 mm üstü (alın) ve subnasale altında burun
+                           # bölgesinin bittiği ilk orta çizgi noktası (üst dudak); ikisi de nose_all dışında
 
 
 def load_template(path: Path):
@@ -120,7 +134,7 @@ def build(v, f) -> dict:
     core = np.zeros(n, bool)
     core[core_idx] = True
 
-    # 4) nose_all: çekirdek + yumuşak geçiş
+    # 4) Çekirdek ağırlığı: çekirdek + yumuşak geçiş (nose_all = bu ∪ radix, adım 6)
     d_out = dijkstra(G, indices=core_idx, min_only=True, limit=FALLOFF)
     w_all = np.where(core, 1.0, 1.0 - smoothstep(0.0, FALLOFF, d_out))
     w_all[~np.isfinite(d_out) | eyes] = 0.0
@@ -148,6 +162,54 @@ def build(v, f) -> dict:
                     1.0 - smoothstep(y_ab - 4, y_sub - 4, v[:, 1]))
     w_alar = w_all * vert * smoothstep(ALAR_INNER_X, ALAR_INNER_X + 5.0, ax)  # uç ve kolumella hareket etmez
 
+    # 6) Ek araçlar (F14)
+    # Kök: kendi ağırlığı, çekirdekle çarpılmaz (alına doğru yumuşak biter)
+    d_rad = dijkstra(G, indices=radix, limit=RADIX_EDGE_R + 1)
+    w_radix = 1.0 - smoothstep(RADIX_CORE_R, RADIX_EDGE_R, d_rad)
+    w_radix[~np.isfinite(d_rad) | eyes] = 0.0
+    w_nose = np.maximum(w_all, w_radix)
+
+    # Uzunluk: kök sabit, uç kök→uç doğrultusunda; sırt aradan doğrusal uzar.
+    # Ucun altında subnasale ve kanat tabanı sabit kalır (derinlik ve yan uzaklıkla sönümlenir).
+    u = v[tip] - v[radix]
+    L = np.linalg.norm(u)
+    s_len = np.clip((v - v[radix]) @ u / L**2, 0.0, 1.0)
+    z_sub, z_tip = v[subnasale, 2], v[tip, 2]
+    below = smoothstep(y_tip + 2.0, y_tip - 4.0, v[:, 1])
+    front = smoothstep(z_sub + 1.0, z_tip - 4.0, v[:, 2]) * (1.0 - smoothstep(*LENGTH_KEEP_X, ax))
+    w_length = w_all * s_len * (1.0 - below * (1.0 - front))
+
+    # Uç üstü çukurluğu: uçun hemen üstünde orta çizgi
+    supratip = front_vertex_near(v, head, 0.0, y_tip + SUPRATIP_ABOVE)
+    r_sup = np.linalg.norm(v - v[supratip], axis=1)
+    w_supratip = w_all * (1.0 - smoothstep(SUPRATIP_CORE_R, SUPRATIP_EDGE_R, r_sup))
+
+    # Kolumella: uçun altında orta çizgi, burun delikleri arası
+    y_col = y_sub + COLUMELLA_AT * (y_tip - y_sub)
+    mid_low = mid[(v[mid, 1] < y_tip - 2) & (v[mid, 1] > y_sub + 1)]
+    columella = nearest(v, mid_low, [0, y_col, v[mid_low, 2][np.argmin(np.abs(v[mid_low, 1] - y_col))]])
+    r_col = np.linalg.norm(v - v[columella], axis=1)
+    w_columella = (w_all * (1.0 - smoothstep(COLUMELLA_CORE_R, COLUMELLA_EDGE_R, r_col))
+                   * (1.0 - smoothstep(COLUMELLA_CORE_X, COLUMELLA_EDGE_X, ax)))
+
+    # Kanat açıklığı: kanadın dışa en çok taşan yeri (taban noktasının önünde); taban sabit
+    z_ab = 0.5 * (v[alar_l, 2] + v[alar_r, 2])
+    lobe = core & (v[:, 1] < y_tip - 2) & (v[:, 1] > y_sub) & (v[:, 2] > z_ab + FLARE_DEPTH)
+    flare_l = int(np.where(lobe & (v[:, 0] > 0))[0][np.argmax(v[lobe & (v[:, 0] > 0), 0])])
+    flare_r = nearest(v, np.where(lobe & (v[:, 0] < 0))[0], v[flare_l] * [-1, 1, 1])  # aynadaki karşılığı
+    y_fl = 0.5 * (v[flare_l, 1] + v[flare_r, 1])
+    z_fl = 0.5 * (v[flare_l, 2] + v[flare_r, 2])
+    w_flare = (w_all * smoothstep(ALAR_INNER_X, ALAR_INNER_X + 5.0, ax)
+               * (1.0 - smoothstep(FLARE_CORE_Y, FLARE_EDGE_Y, np.abs(v[:, 1] - y_fl)))
+               * smoothstep(z_ab + 1.5, z_fl - 1.5, v[:, 2]))
+
+    # Eğrilik: burun orta çizgisi (şablonda x≈0 olan köşeler) + yüz orta çizgisi için burun dışı iki nokta
+    nose_mid = mid[(v[mid, 1] <= y_rad) & (v[mid, 1] >= y_sub)]
+    glabella = nearest(v, mid, [0, y_rad + GLABELLA_ABOVE, v[radix, 2]])
+    lip = mid[(v[mid, 1] < y_sub) & (w_nose[mid] == 0)]
+    philtrum = int(lip[0])
+    assert w_nose[glabella] == 0 and w_nose[philtrum] == 0, "yüz orta çizgisi noktaları burun bölgesinde"
+
     hump = front_vertex_near(v, head, 0.0, y_hump)
     anchors = {
         "tip": tip, "radix": radix, "subnasale": subnasale, "dorsum_hump": hump,
@@ -156,14 +218,19 @@ def build(v, f) -> dict:
         "tip_l": front_vertex_near(v, head, TIP_SIDE_X, y_tip),
         "tip_r": front_vertex_near(v, head, -TIP_SIDE_X, y_tip),
         "alar_l": alar_l, "alar_r": alar_r,
+        "supratip": supratip, "columella": columella, "flare_l": flare_l, "flare_r": flare_r,
+        "glabella": glabella, "philtrum": philtrum,
     }
 
     def pack(w):
         idx = np.nonzero(w > 1e-3)[0]
         return {"indices": idx.tolist(), "weights": np.round(w[idx], 4).tolist()}
 
-    regions = {"nose_all": pack(w_all), "dorsum": pack(w_dorsum), "dorsum_sides": pack(w_sides),
-               "tip": pack(w_tip), "alar_base": pack(w_alar)}
+    regions = {"nose_all": pack(w_nose), "dorsum": pack(w_dorsum), "dorsum_sides": pack(w_sides),
+               "tip": pack(w_tip), "alar_base": pack(w_alar),
+               "radix": pack(w_radix), "length": pack(w_length), "supratip": pack(w_supratip),
+               "columella": pack(w_columella), "alar_rim": pack(w_flare), "deviation": pack(w_all),
+               "nose_midline": {"indices": nose_mid.tolist(), "weights": [1.0] * len(nose_mid)}}
     return {
         "source": "FLAME 2023 Open v_template, scripts/build_regions.py (geometrik seçim)",
         "anchors": {k: int(i) for k, i in anchors.items()},
@@ -180,7 +247,7 @@ def preview(v, f, data, out_dir: Path) -> None:
     from matplotlib.collections import PolyCollection
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    names = list(data["regions"])
+    names = [k for k in data["regions"] if k != "nose_midline"]
     tip = v[data["anchors"]["tip"]]
     keep = np.linalg.norm(v[f].mean(1) - tip, axis=1) < 55
     faces = f[keep]
@@ -208,7 +275,7 @@ def preview(v, f, data, out_dir: Path) -> None:
             poly = np.stack([t @ ux, t @ uy], axis=-1)
             ax.add_collection(PolyCollection(poly, facecolors=col, edgecolors="none"))
             for k, i in data["anchors"].items():
-                if (v[i] - tip) @ d > -25:
+                if (v[i] - tip) @ d > -25 and k not in ("glabella", "philtrum"):
                     ax.plot(v[i] @ ux, v[i] @ uy, "c+", ms=8, mew=1.5)
             ax.autoscale(); ax.set_aspect("equal")
             ax.set_title(f"{name} · {title}", fontsize=9)

@@ -86,23 +86,26 @@ for (const [id, v] of Object.entries(VIEWS)) {
   $('views').appendChild(b);
 }
 
-// Araç paneli (F6, F7)
-$('tools').innerHTML = '<h2>Burun araçları</h2>';
+// Araç paneli (F6, F7, F14): temel araçlar açık, ek araçlar katlanır bölümde
+$('tools').innerHTML = `<h2>Burun araçları</h2><div class="tools-basic"></div>
+  <details class="tools-extra"><summary>Ek araçlar (${TOOLS.filter((t) => t.level === 'ek').length})</summary><div></div></details>`;
+const fmt = (v) => String(v).replace('.', ',');
 for (const t of TOOLS) {
   const div = document.createElement('div');
   div.className = 'tool';
-  div.innerHTML = `<label><span>${t.label}</span><b data-val>0 ${t.unit}</b></label>
+  div.innerHTML = `<label><span>${t.label}</span><b data-val>${fmtVal(0, t)}</b></label>
     <input type="range" min="${t.min}" max="${t.max}" step="${t.step}" value="0" />`;
   const input = div.querySelector('input');
   input.addEventListener('pointerdown', () => viewer.setView(t.view)); // F7: araca göre kamera
   input.addEventListener('change', () => setValue(t.id, Number(input.value)));
   input.addEventListener('input', () => {  // sürüklerken anlık önizleme (geçmişe yazılmaz)
-    div.querySelector('[data-val]').textContent = `${input.value} ${t.unit}`;
+    div.querySelector('[data-val]').textContent = fmtVal(input.value, t);
     redraw({ ...state.values, [t.id]: Number(input.value) });
   });
   t.el = div;
-  $('tools').appendChild(div);
+  $('tools').querySelector(t.level === 'ek' ? '.tools-extra > div' : '.tools-basic').appendChild(div);
 }
+function fmtVal(v, t) { return t.unit === '%' ? `%${fmt(v)}` : `${fmt(v)} ${t.unit}`; }
 
 // Geri al / sıfırla (F11) ve dışa aktarma (F12)
 $('history').innerHTML = '<button id="undo">Geri al</button> <button id="reset">Sıfırla</button>';
@@ -117,7 +120,7 @@ onChange((s) => {
   for (const t of TOOLS) {
     const input = t.el.querySelector('input');
     input.value = s.values[t.id];
-    t.el.querySelector('[data-val]').textContent = `${s.values[t.id]} ${t.unit}`;
+    t.el.querySelector('[data-val]').textContent = fmtVal(s.values[t.id], t);
   }
   redraw(s.values);
 });

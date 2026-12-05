@@ -60,6 +60,55 @@ widthCase('tip_width', 'tip_l', 'tip_r', -2);
 widthCase('alar_base_width', 'alar_l', 'alar_r', -4);
 widthCase('dorsum_width', 'dorsum_l', 'dorsum_r', 2);
 
+// 1b) Ek araçlar (F14): ölçek + korunması gereken noktalar yerinde
+const moved = (o, k) => mm(Math.hypot(...P(o, k).map((v, i) => v - P(base, k)[i])));
+const dist = (arr, a, b) => mm(Math.hypot(...P(arr, a).map((v, i) => v - P(arr, b)[i])));
+
+out = run({ radix: 2 });
+check('Kök +2 → radix z', mm(P(out, 'radix')[2] - P(base, 'radix')[2]), 2);
+check('Kök → uç hareketi', moved(out, 'tip'), 0);
+
+out = run({ length: 3 });
+check('Uzunluk +3 → kök–uç mesafesi', dist(out, 'tip', 'radix') - dist(base, 'tip', 'radix'), 3);
+for (const k of ['radix', 'subnasale', 'alar_l', 'alar_r']) check(`Uzunluk → ${k} hareketi`, moved(out, k), 0);
+
+out = run({ supratip: 1.5 });
+check('Uç üstü +1,5 → supratip z', mm(P(out, 'supratip')[2] - P(base, 'supratip')[2]), -1.5);
+for (const k of ['tip', 'dorsum_hump']) check(`Uç üstü → ${k} hareketi`, moved(out, k), 0);
+
+out = run({ columella_show: 2 });
+check('Köprü +2 → kolumella y', mm(P(out, 'columella')[1] - P(base, 'columella')[1]), -2);
+for (const k of ['tip', 'subnasale']) check(`Köprü → ${k} hareketi`, moved(out, k), 0);
+
+widthCase('alar_flare', 'flare_l', 'flare_r', 2);
+out = run({ alar_flare: 2 });
+for (const k of ['alar_l', 'alar_r']) check(`Kanat açıklığı → ${k} (taban) hareketi`, moved(out, k), 0);
+
+// Eğrilik: şablon burnu düz olduğu için burnu yapay olarak 3 mm sola eğip düzeltiyoruz
+{
+  const A = regions.anchors;
+  const faceX = (y) => A.glabella[0] + ((y - A.glabella[1]) * (A.philtrum[0] - A.glabella[0])) / (A.philtrum[1] - A.glabella[1]);
+  const bent = base.slice();
+  const reg = regions.regions.deviation;
+  reg.indices.forEach((j, k) => { bent[j * 3] += 0.003 * reg.weights[k]; });
+  const offMid = (arr, k) => mm(P(arr, k)[0] - faceX(P(arr, k)[1]));
+  const before = offMid(bent, 'tip');
+  for (const pct of [0, 50, 100]) {
+    const o = applyTools(bent, regions, { deviation: pct });
+    check(`Eğrilik %${pct} → ucun orta çizgiden sapması`, offMid(o, 'tip'), +(before * (1 - pct / 100)).toFixed(3));
+  }
+  const o = applyTools(bent, regions, { deviation: 100 });
+  check('Eğrilik %100 → kemer noktası sapması', offMid(o, 'dorsum_hump'), 0);
+  const still = ['glabella', 'philtrum'].every((k) => P(o, k).every((v, i) => v === P(bent, k)[i]));
+  if (!still) failed++;
+  console.log(`${still ? '✓' : '✗'} Eğrilik → yüz orta çizgisi noktaları (alın, üst dudak) yerinde`);
+  // Şablonun kendi küçük sapması da düzeltilir → eğik ve düz burun %100'de aynı yere gelmeli
+  const straight = applyTools(base, regions, { deviation: 100 });
+  for (const k of ['tip', 'alar_l', 'alar_r']) {
+    check(`Eğrilik %100 → ${k}: eğik ve düz burun aynı yerde`, mm(Math.hypot(...P(o, k).map((v, i) => v - P(straight, k)[i]))), 0);
+  }
+}
+
 // 2) Güvenlik: bütün araçlar uç değerlerde
 const inNose = new Set(regions.regions.nose_all.indices);
 for (const pick of ['min', 'max']) {

@@ -67,13 +67,16 @@ Fotoğraf uygunsuzsa `422` ve `{"detail": {"photos": {...}}}` (§5'teki `/api/ch
   "vertex_count": 5118,
   "anchors": {"tip": [0, 0, 0], "radix": [0, 0, 0], "subnasale": [0, 0, 0], "dorsum_hump": [0, 0, 0],
               "dorsum_l": [0, 0, 0], "dorsum_r": [0, 0, 0], "tip_l": [0, 0, 0], "tip_r": [0, 0, 0],
-              "alar_l": [0, 0, 0], "alar_r": [0, 0, 0]},
+              "alar_l": [0, 0, 0], "alar_r": [0, 0, 0], "supratip": [0, 0, 0], "columella": [0, 0, 0],
+              "flare_l": [0, 0, 0], "flare_r": [0, 0, 0], "glabella": [0, 0, 0], "philtrum": [0, 0, 0]},
   "regions": {
     "nose_all":     {"indices": [1, 2, 3], "weights": [1.0, 0.8, 0.2]},
     "dorsum":       {"indices": [], "weights": []},
     "dorsum_sides": {"indices": [], "weights": []},
     "tip":          {"indices": [], "weights": []},
-    "alar_base":    {"indices": [], "weights": []}
+    "alar_base":    {"indices": [], "weights": []},
+    "radix": {}, "length": {}, "supratip": {}, "columella": {}, "alar_rim": {}, "deviation": {},
+    "nose_midline": {"indices": [], "weights": [1.0]}
   }
 }
 ```
@@ -82,11 +85,19 @@ Fotoğraf uygunsuzsa `422` ve `{"detail": {"photos": {...}}}` (§5'teki `/api/ch
 
 | Bölge | Kullanan araç | Ağırlık 1 olan dayanak |
 |---|---|---|
-| `nose_all` | sınır: hiçbir araç bunun dışını oynatmaz | bütün dayanaklar |
+| `nose_all` | sınır: hiçbir araç bunun dışını oynatmaz (çekirdek burun ∪ `radix`) | `glabella`, `philtrum` dışındaki bütün dayanaklar |
 | `dorsum` | `dorsal_hump` | `dorsum_hump` |
 | `dorsum_sides` | `dorsum_width` | `dorsum_l`, `dorsum_r` |
 | `tip` | `tip_projection`, `tip_rotation` (pivot `subnasale`), `tip_width` | `tip`, `tip_l`, `tip_r` |
 | `alar_base` | `alar_base_width` | `alar_l`, `alar_r` |
+| `radix` | `radix` (alına doğru çekirdeğin dışına taşar) | `radix` |
+| `length` | `length` (kök 0 → uç 1; subnasale ve kanat tabanı 0) | `tip` |
+| `supratip` | `supratip` (uç ve kemer noktası 0) | `supratip` |
+| `columella` | `columella_show` (uç ve subnasale 0) | `columella` |
+| `alar_rim` | `alar_flare` (kanat tabanı `alar_l/r` 0) | `flare_l`, `flare_r` |
+| `deviation` | `deviation` (çekirdek burun ağırlığı) | burun orta çizgisi |
+| `nose_midline` | `deviation`: şablonda x≈0 olan burun sırtı/uç/kolumella köşeleri; sapma bunlardan ölçülür | — |
+- `glabella` (alın) ve `philtrum` (üst dudak) burun dışındaki orta çizgi noktalarıdır; yüz orta çizgisi bu ikisinden geçen doğrudur. Hiçbir araç onları oynatmaz.
 - **İndeksler GLB'deki köşe sırasına göredir, FLAME sırasına göre değil.** UV dikişlerinde köşeler çoğaldığı için GLB'de 5023'ten fazla köşe olur. `regions.py` bölgeleri FLAME'de tanımlar, `export.py` bunları GLB sırasına çevirir. Dışa aktarmada `trimesh` ile `process=False` kullanılır (köşeler birleştirilmez, sıra bozulmaz).
 - Ağırlık 0–1. Bölge merkezinde 1, kenara doğru smoothstep ile 0.
 - Bölge adları serbest, araçlar ihtiyaç duydukça eklenir. Yeni bölge ekleyen bu tabloya bir satır yazar.
@@ -111,7 +122,15 @@ Fotoğraf uygunsuzsa `422` ve `{"detail": {"photos": {...}}}` (§5'teki `/api/ch
 
 **Ölçek kuralı:** Bölge merkezindeki dayanak köşesi kaydırıcıdaki değer kadar yer değiştirir (ağırlık = 1). Test: `dorsal_hump = −2` iken `anchors.dorsum_hump` noktası z ekseninde tam 2 mm geri gider.
 
-**Genişlik kuralı:** Genişlik araçlarında değer **toplam genişlik** değişimidir; her taraf değerin yarısı kadar hareket eder. Yanal hareket `değer/2 × clamp(x / x_ref, −1, 1) × ağırlık`; `x_ref` o taraftaki dayanağın orta çizgiye uzaklığıdır (orta çizgi hareket etmez, yüzey ortadan yırtılmaz). Test: `alar_base_width = −4` iken `alar_l` ile `alar_r` arası x mesafesi tam 4 mm azalır.
+**Yönler (+ değer):** kök öne çıkar · burun uzar (uç kök→uç doğrultusunda, yan bileşen yok) · kolumella aşağı iner (daha çok görünür) · kanatlar dışa açılır · uç üstü çukuru derinleşir (geri) · eğrilik %0 dokunmaz, %100 burun orta çizgisini yüz orta çizgisine tam çeker.
+
+**Eğrilik kuralı:** Simetri kuralının tek istisnası. Her `nose_midline` köşesinin yüz orta çizgisinden x sapması ölçülür, y'ye göre ara değerlenir; her köşe `yüzde × sapma(y) × ağırlık` kadar geri çekilir. Genişlik araçları düzeltilmiş orta çizgiyi kullanır. Test: yapay olarak eğilmiş burunda %100 → uç ve kemer noktasının sapması 0.
+
+**Sıra:** eğrilik → genişlikler → uzunluk → kök → kemer → uç üstü → uç çıkıklığı → kolumella → uç kalkıklığı.
+
+**Genişlik kuralı:** Genişlik araçlarında değer **toplam genişlik** değişimidir; her taraf değerin yarısı kadar hareket eder. Yanal hareket `değer/2 × clamp(x / x_ref, −1, 1) × ağırlık`; `x_ref` o taraftaki dayanağın orta çizgiye uzaklığıdır (orta çizgi hareket etmez, yüzey ortadan yırtılmaz). Test: `alar_base_width = −4` iken `alar_l` ile `alar_r` arası x mesafesi tam 4 mm azalır. Kanat açıklığı da genişlik aracıdır (`flare_l`–`flare_r`).
+
+Testler: `cd frontend && npm test` (şablonda 38 kontrol: her aracın ölçeği, korunan noktalar, bütün araçlar uçtayken burun dışı hareketsiz).
 
 ## 8. Değişiklik JSON'u (dışa aktarma, F12)
 ```json

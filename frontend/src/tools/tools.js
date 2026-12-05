@@ -6,8 +6,13 @@ export const TOOLS = [
   { id: 'tip_width',       label: 'Burun ucu genişliği',   unit: 'mm',  min: -3, max: 1,  step: 0.1, view: 'front',   level: 'temel' },
   { id: 'alar_base_width', label: 'Kanat tabanı genişliği', unit: 'mm', min: -4, max: 2,  step: 0.1, view: 'bottom',  level: 'temel' },
   { id: 'dorsum_width',    label: 'Burun sırtı genişliği', unit: 'mm',  min: -2, max: 2,  step: 0.1, view: 'front',   level: 'temel' },
-  // Ek araçlar (F14) — hazır olunca açılır
-  // { id: 'radix', label: 'Burun kökü', unit: 'mm', min: -3, max: 3, step: 0.1, view: 'right90', level: 'ek' },
+  // Ek araçlar (F14)
+  { id: 'radix',           label: 'Burun kökü',            unit: 'mm',  min: -3, max: 3,  step: 0.1, view: 'right90', level: 'ek' },
+  { id: 'length',          label: 'Burun uzunluğu',        unit: 'mm',  min: -5, max: 5,  step: 0.1, view: 'right90', level: 'ek' },
+  { id: 'supratip',        label: 'Uç üstü çukurluğu',     unit: 'mm',  min: -2, max: 2,  step: 0.1, view: 'right90', level: 'ek' },
+  { id: 'columella_show',  label: 'Delikler arası köprü',  unit: 'mm',  min: -3, max: 3,  step: 0.1, view: 'right90', level: 'ek' },
+  { id: 'alar_flare',      label: 'Kanat açıklığı',        unit: 'mm',  min: -2, max: 2,  step: 0.1, view: 'bottom',  level: 'ek' },
+  { id: 'deviation',       label: 'Eğrilik düzeltme',      unit: '%',   min: 0,  max: 100, step: 1,  view: 'front',   level: 'ek' },
 ];
 
 const MM = 0.001;
@@ -24,14 +29,44 @@ const DEG = Math.PI / 180;
  *  - Her bölgenin ağırlığı nose_all ile çarpılmış gelir → burnun dışı hiç hareket etmez.
  *  - Dayanak köşesinde ağırlık 1 → dayanak tam kaydırıcıdaki kadar hareket eder (ölçek kuralı).
  *  - Genişlikler: değer TOPLAM genişlik; her taraf değer/2 × clamp(x/x_ref) kadar → orta çizgi sabit.
- *  - Sıra sabit: genişlikler → kemer → uç çıkıklığı → uç kalkıklığı.
+ *  - Eğrilik düzeltme simetri kuralının tek istisnası: burnu yüz orta çizgisine çeker.
+ *  - Sıra sabit: eğrilik → genişlikler → uzunluk → kök → kemer → uç üstü → uç çıkıklığı
+ *    → kolumella → uç kalkıklığı.
  */
 export function applyTools(base, regions, values) {
   const out = base.slice();
   const A = regions.anchors;
   const R = regions.regions;
   if (!A?.tip || !R) return out;
-  const midX = A.tip[0];
+  let midX = A.tip[0];
+
+  // Eğrilik düzeltme (%): burun orta çizgisinin yüz orta çizgisinden sapması, ağırlıkla geri çekilir.
+  // Yüz orta çizgisi burun dışındaki iki noktadan (alın: glabella, üst dudak: philtrum) geçen doğru.
+  const dev = values.deviation;
+  if (dev && R.deviation && R.nose_midline && A.glabella && A.philtrum) {
+    const [gx, gy] = A.glabella, [px, py] = A.philtrum;
+    const faceX = (y) => gx + ((y - gy) * (px - gx)) / (py - gy);
+    const pts = R.nose_midline.indices
+      .map((j) => [base[j * 3 + 1], base[j * 3] - faceX(base[j * 3 + 1])])   // [y, sapma]
+      .sort((a, b) => a[0] - b[0]);
+    const offset = (y) => {   // y'de doğrusal ara değer; uçlarda sabit
+      if (y <= pts[0][0]) return pts[0][1];
+      for (let k = 1; k < pts.length; k++) {
+        if (y <= pts[k][0]) {
+          const [y0, o0] = pts[k - 1], [y1, o1] = pts[k];
+          return y1 === y0 ? o1 : o0 + ((y - y0) * (o1 - o0)) / (y1 - y0);
+        }
+      }
+      return pts[pts.length - 1][1];
+    };
+    const f = Math.max(0, Math.min(100, dev)) / 100;
+    const reg = R.deviation;
+    for (let k = 0; k < reg.indices.length; k++) {
+      const i = reg.indices[k] * 3;
+      out[i] -= f * offset(base[i + 1]) * reg.weights[k];
+    }
+    midX -= f * offset(A.tip[1]);   // genişlik araçları düzeltilmiş orta çizgiyi kullanır
+  }
 
   // Genişlik: x yönünde, orta çizgiye göre simetrik
   const width = (regionName, leftAnchor, rightAnchor, mm) => {
@@ -60,8 +95,34 @@ export function applyTools(base, regions, values) {
   width('dorsum_sides', 'dorsum_l', 'dorsum_r', values.dorsum_width);
   width('tip', 'tip_l', 'tip_r', values.tip_width);
   width('alar_base', 'alar_l', 'alar_r', values.alar_base_width);
+  width('alar_rim', 'flare_l', 'flare_r', values.alar_flare);   // + : delikler dışa açılır
+
+  // Uzunluk: kök sabit, uç kök→uç doğrultusunda (yan bileşen yok). + : burun uzar
+  const len = values.length;
+  if (len && R.length && A.radix) {
+    const dy = A.tip[1] - A.radix[1], dz = A.tip[2] - A.radix[2];
+    const n = Math.hypot(dy, dz);
+    const d = len * MM;
+    const reg = R.length;
+    for (let k = 0; k < reg.indices.length; k++) {
+      const i = reg.indices[k] * 3;
+      out[i + 1] += (d * dy / n) * reg.weights[k];
+      out[i + 2] += (d * dz / n) * reg.weights[k];
+    }
+  }
+
+  shiftZ('radix', values.radix);             // + : kök yükselir (öne çıkar)
   shiftZ('dorsum', values.dorsal_hump);      // − : kemer azalır (geri), + : artar
+  shiftZ('supratip', values.supratip && -values.supratip);   // + : çukur derinleşir (geri)
   shiftZ('tip', values.tip_projection);      // + : uç öne çıkar
+
+  // Kolumella: + : aşağı iner, profilde daha çok görünür
+  const col = values.columella_show;
+  if (col && R.columella) {
+    const d = col * MM;
+    const reg = R.columella;
+    for (let k = 0; k < reg.indices.length; k++) out[reg.indices[k] * 3 + 1] -= d * reg.weights[k];
+  }
 
   // Kalkıklık: uç bölgesi subnasale çevresinde x ekseninde döner. + : uç yukarı kalkar.
   const rot = values.tip_rotation;

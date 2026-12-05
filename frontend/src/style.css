@@ -54,6 +54,8 @@ button.primary:disabled { background: #bbb; border-color: #bbb; cursor: not-allo
 @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
 .tool { margin-bottom: 14px; } .tool label { display: flex; justify-content: space-between; font-size: 14px; }
 .tool input[type=range] { width: 100%; }
+.tools-extra { margin: 4px 0 12px; }
+.tools-extra summary { cursor: pointer; font-size: 15px; font-weight: 600; padding: 6px 0 10px; }
 header { flex-wrap: wrap; row-gap: 2px; }
 @media (max-width: 900px) {
   main { grid-template-columns: minmax(0, 1fr); height: auto; }
