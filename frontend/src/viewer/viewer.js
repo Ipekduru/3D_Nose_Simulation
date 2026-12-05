@@ -24,8 +24,10 @@ export function createViewer(container) {
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xe9edec);   // CSS --viewer
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x888888, 2.0));
-  const key = new THREE.DirectionalLight(0xffffff, 1.0);
+  // Doku fotoğraftaki ışığı zaten taşıyor: sahne ışığı yüzün önünü dokunun kendi rengine yakın göstermeli,
+  // yalnız şekil değişikliği okunacak kadar gölge eklemeli (eski 2.0 / 1.0 yüzü ~%60–70 parlaklıkta gösteriyordu).
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xb4b4b4, 3.0));
+  const key = new THREE.DirectionalLight(0xffffff, 1.2);
   key.position.set(0.3, 0.5, 1);
   scene.add(key);
 

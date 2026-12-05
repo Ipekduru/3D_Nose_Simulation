@@ -8,8 +8,11 @@ UV: config.FLAME_UV (vt, ft); yoksa xatlas ile bir kez üretilip oraya kaydedili
 GEÇİCİ İLK SÜRÜM (A yazdı, B hazır olana kadar akış model üretebilsin diye):
   - UV: xatlas, FLAME şablonundan bir kez → assets/flame/uv.npz
   - Her doku pikseli → 3B nokta → her fotoğrafa izdüşüm; görünürlük ışın testiyle
-  - Renk = görünümlerin cos^WEIGHT_POW ağırlıklı ortalaması; hiç görünmeyen yer = ortalama ten rengi
-  - YOK (B'ye): görünümler arası renk/pozlama eşitleme, dikiş harmanlama, inpaint
+  - Renk = görünümlerin cos^WEIGHT_POW ağırlıklı ortalaması, görünürlük kenarında yumuşak rampa
+  - Pozlama eşitleme: her fotoğraf ortak görülen yerde ön fotoğrafa uydurulur (kanal başına kazanç)
+  - Arka plan reddi: düz duvar rengindeki örnekler alınmaz (model kişiden taştığı yer)
+  - Alt boyun: ten tonuna uymayan örnek (tişört/yaka) alınmaz
+  - Görünmeyen yer (tepe, ense): görünen renkler mesh üzerinde harmonik dolguyla yayılır
 Dönüş: {"image": (H, W, 3) uint8, "vt": (M, 2), "ft": (F, 3)}
 """
 from __future__ import annotations
@@ -20,6 +23,13 @@ TEX_SIZE = 1024
 WEIGHT_POW = 4.0        # yüksek → her piksel en dik bakan fotoğraftan (daha az bulanık, dikiş daha belirgin)
 MIN_COS = 0.15          # bundan yatık bakılan yüzey o fotoğraftan renk almaz
 UV_PAD_PX = 4           # UV adalarının kenarı dışına renk taşırma (filtre dikişleri için)
+FEATHER_PX = 12.0       # görünürlük kenarından bu kadar doku pikseli içeri doğru ağırlık 0→1 (dikiş yumuşatma)
+BG_DIST = 14.0          # Lab: arka plan rengine bundan yakın örnek alınmaz (model kişiden taşmış)
+BG_SPREAD = 12.0        # üst köşeler bundan dağınıksa arka plan düz değil → arka plan reddi kapalı
+SEEN_FULL_W = 0.05      # toplam ağırlık bunun altındaysa dolgu rengiyle karışır
+DIFFUSE_ITERS = 300
+NECK_W0 = 0.3           # FLAME kök ağırlığı bundan büyük = alt boyun
+NECK_AB_DIST = 12.0     # alt boyunda ten renk tonundan (Lab a,b) bundan uzak örnek alınmaz
 
 
 def bake(verts, faces, fitted: dict, inputs: dict) -> dict:
@@ -74,7 +84,7 @@ def _texel_points(verts, faces, vt, ft, size):
     bary = np.clip(np.stack([1 - l1 - l2, l1, l2], 1), 0, 1)
     bary /= bary.sum(1, keepdims=True)
     P = (verts[faces[fid]] * bary[..., None]).sum(1)
-    return ys, xs, fid, P
+    return ys, xs, fid, P, bary
 
 
 def _bilinear(img, u, v):
@@ -83,6 +93,49 @@ def _bilinear(img, u, v):
     fx, fy = (u - x0)[:, None], (v - y0)[:, None]
     return ((img[y0, x0] * (1 - fx) + img[y0, x0 + 1] * fx) * (1 - fy)
             + (img[y0 + 1, x0] * (1 - fx) + img[y0 + 1, x0 + 1] * fx) * fy)
+
+
+def _background_lab(img_rgb):
+    """Düz arka plan rengi (Lab) — üst köşelerden; köşeler dağınıksa (karışık arka plan) None."""
+    import cv2
+
+    h, w = img_rgb.shape[:2]
+    lab = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    ph, pw = max(4, int(h * 0.08)), max(4, int(w * 0.15))
+    patch = np.concatenate([lab[:ph, :pw].reshape(-1, 3), lab[:ph, -pw:].reshape(-1, 3)])
+    med = np.median(patch, 0)
+    if np.percentile(np.linalg.norm(patch - med, axis=1), 90) > BG_SPREAD:
+        return None, lab
+    return med, lab
+
+
+def _diffuse_fill(n_verts, faces, fid, bary, col, alpha):
+    """Görünen doku renklerini köşelere toplayıp görünmeyen köşelere mesh üzerinde yayar (harmonik dolgu).
+
+    Dönüş: her doku pikseli için dolgu rengi (köşe renklerinin barisentrik karışımı).
+    """
+    import scipy.sparse as sp
+
+    w = (bary * alpha[:, None]).reshape(-1)
+    vi = faces[fid].reshape(-1)
+    acc = np.zeros((n_verts, 3))
+    ws = np.zeros(n_verts)
+    np.add.at(acc, vi, np.repeat(col, 3, axis=0) * w[:, None])
+    np.add.at(ws, vi, w)
+    known = ws > 0.5
+    vc = np.zeros((n_verts, 3))
+    vc[known] = acc[known] / ws[known, None]
+    vc[~known] = vc[known].mean(0) if known.any() else 180.0
+    e = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    A = sp.coo_matrix((np.ones(len(e) * 2), (np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]])),
+                      shape=(n_verts, n_verts)).tocsr()
+    A.data[:] = 1.0
+    deg = np.asarray(A.sum(1)).ravel()
+    Wn = sp.diags(1.0 / np.maximum(deg, 1)) @ A
+    unk = ~known
+    for _ in range(DIFFUSE_ITERS):                             # Jacobi: bilinmeyen = komşu ortalaması
+        vc[unk] = (Wn @ vc)[unk]
+    return (vc[faces[fid]] * bary[..., None]).sum(1)
 
 
 def _bake(verts, faces, fitted, inputs, views=None):
@@ -94,7 +147,8 @@ def _bake(verts, faces, fitted, inputs, views=None):
     verts = np.asarray(verts, np.float64)
     faces = np.asarray(faces, np.int64)
     vt, ft = uv_layout(faces)
-    ys, xs, fid, P = _texel_points(verts, faces, vt, ft, TEX_SIZE)
+    ys, xs, fid, P, bary = _texel_points(verts, faces, vt, ft, TEX_SIZE)
+    n = len(P)
 
     fn = np.cross(verts[faces[:, 1]] - verts[faces[:, 0]], verts[faces[:, 2]] - verts[faces[:, 0]])
     fn /= np.linalg.norm(fn, axis=1, keepdims=True) + 1e-12
@@ -103,11 +157,12 @@ def _bake(verts, faces, fitted, inputs, views=None):
     scene = o3d.t.geometry.RaycastingScene()
     scene.add_triangles(o3d.core.Tensor(verts.astype(np.float32)), o3d.core.Tensor(faces.astype(np.uint32)))
 
-    acc = np.zeros((len(P), 3))
-    wsum = np.zeros(len(P))
     names = [a for a in (views or inputs) if a in inputs and f"cam_{a}" in fitted]
     if not names:
         raise ValueError("Doku için kamerası olan fotoğraf yok")
+
+    # 1) Her fotoğraf için doku piksellerinin rengi ve ağırlığı (cos^p × görünürlük × arka plan değil)
+    cols, wts = {}, {}
     for a in names:
         Rt = np.asarray(fitted[f"cam_{a}"], np.float64)
         f = float(fitted[f"f_{a}"])
@@ -122,24 +177,71 @@ def _bake(verts, faces, fitted, inputs, views=None):
         rays = o3d.core.Tensor(np.concatenate([P[ok] + d[ok] * 1e-4, d[ok]], 1).astype(np.float32))
         hit = scene.cast_rays(rays)["t_hit"].numpy()
         vis = ok[~np.isfinite(hit) | (hit > dist[ok] - 2e-3)]
-        img = load_rgb(inputs[a])[0].astype(np.float32)
+        rgb = load_rgb(inputs[a])[0]
+        bg, lab = _background_lab(rgb)
+        img = rgb.astype(np.float32)
         h, w = img.shape[:2]
         pc = P[vis] @ R.T + t
         z = np.maximum(-pc[:, 2], 1e-6)
-        u = (w / 2 + f * pc[:, 0] / z).astype(np.float32)
-        v = (h / 2 - f * pc[:, 1] / z).astype(np.float32)
+        u = w / 2 + f * pc[:, 0] / z
+        v = h / 2 - f * pc[:, 1] / z
         inside = (u >= 0) & (u < w - 1) & (v >= 0) & (v < h - 1)
-        col = _bilinear(img, u[inside], v[inside])
-        idx = vis[inside]
-        wgt = cos[idx] ** WEIGHT_POW
-        acc[idx] += col * wgt[:, None]
-        wsum[idx] += wgt
+        idx, u, v = vis[inside], u[inside], v[inside]
+        if bg is not None:                                     # modelin fotoğraftaki kişiden taşan yeri: duvar rengi
+            keep = np.linalg.norm(_bilinear(lab, u, v) - bg, axis=1) > BG_DIST
+            idx, u, v = idx[keep], u[keep], v[keep]
+        c = np.zeros((n, 3))
+        c[idx] = _bilinear(img, u, v)
+        wv = np.zeros(n)
+        wv[idx] = cos[idx] ** WEIGHT_POW
+        # Görünürlük kenarında yumuşak geçiş: UV'de kenara uzaklıkla artan rampa
+        m = np.zeros((TEX_SIZE, TEX_SIZE), np.uint8)
+        m[ys[idx], xs[idx]] = 1
+        ramp = np.clip(cv2.distanceTransform(m, cv2.DIST_L2, 3) / FEATHER_PX, 0, 1)[ys, xs]
+        wts[a] = wv * (0.05 + ramp)
+        cols[a] = c
 
+    # 1b) Alt boyun: ten rengine (renk tonu) uymayan örnekler (tişört, yaka, lanyard) alınmaz
+    from app import config
+
+    w0 = (np.load(config.FLAME_NPZ)["weights"][:, 0][faces[fid]] * bary).sum(1)   # FLAME kök eklemi = alt boyun
+    neck = w0 > NECK_W0
+    ref_a = "front" if "front" in names else names[0]
+    face_t = (wts[ref_a] > 0.3) & ~neck
+    if face_t.sum() > 1000:
+        def ab(c):
+            return cv2.cvtColor(np.clip(c, 0, 255).astype(np.uint8)[None], cv2.COLOR_RGB2LAB)[0, :, 1:].astype(np.float32)
+
+        skin_ab = np.median(ab(cols[ref_a][face_t]), 0)
+        for a in names:
+            nk = np.where(neck & (wts[a] > 0))[0]
+            if len(nk):
+                bad = np.linalg.norm(ab(cols[a][nk]) - skin_ab, axis=1) > NECK_AB_DIST
+                wts[a][nk[bad]] = 0.0
+
+    # 2) Pozlama/renk eşitleme: her fotoğraf, ön fotoğrafla ortak görülen yerlerde ona uydurulur
+    ref = "front" if "front" in names else names[0]
+    gains = {}
+    for a in names:
+        both = (wts[a] > 0.2) & (wts[ref] > 0.2) if a != ref else np.zeros(n, bool)
+        if both.sum() >= 500:
+            g = np.median(cols[ref][both], 0) / np.maximum(np.median(cols[a][both], 0), 1.0)
+            gains[a] = np.clip(g, 0.75, 1.33)
+            cols[a] = cols[a] * gains[a]
+
+    acc = np.zeros((n, 3))
+    wsum = np.zeros(n)
+    for a in names:
+        acc += cols[a] * wts[a][:, None]
+        wsum += wts[a]
     seen = wsum > 0
-    col = np.zeros((len(P), 3))
+    col = np.zeros((n, 3))
     col[seen] = acc[seen] / wsum[seen, None]
-    skin = np.median(col[seen], 0) if seen.any() else np.array([200.0, 160.0, 140.0])
-    col[~seen] = skin
+
+    # 3) Görünmeyen yerler (tepe, ense, kulak arkası): görünenden mesh üzerinde yumuşak dolgu
+    alpha = np.clip(wsum / SEEN_FULL_W, 0, 1)
+    fill = _diffuse_fill(len(verts), faces, fid, bary, col, alpha)
+    col = col * alpha[:, None] + fill * (1 - alpha[:, None])
 
     tex = np.zeros((TEX_SIZE, TEX_SIZE, 3), np.uint8)
     tex[ys, xs] = np.clip(col, 0, 255).astype(np.uint8)
@@ -150,6 +252,7 @@ def _bake(verts, faces, fitted, inputs, views=None):
         ring = (cv2.dilate(filled, np.ones((3, 3), np.uint8)) > 0) & (filled == 0)
         tex[ring] = grow[ring]
         filled[ring] = 1
-    tex[filled == 0] = np.clip(skin, 0, 255).astype(np.uint8)
-    return {"image": tex, "vt": vt, "ft": ft,
-            "seen_ratio": np.float32(seen.mean()), "views_used": np.array(names)}
+    tex[filled == 0] = np.clip(np.median(col, 0), 0, 255).astype(np.uint8)
+    out = {"image": tex, "vt": vt, "ft": ft, "seen_ratio": np.float32(seen.mean()), "views_used": np.array(names)}
+    out.update({f"gain_{a}": np.float32(g) for a, g in gains.items()})
+    return out

@@ -30,8 +30,13 @@ def write(job_dir: Path, verts, faces, tex: dict, reg: dict) -> None:
 
     image = Image.fromarray(np.asarray(tex["image"], dtype=np.uint8))
     image.save(job_dir / "texture.png")
+    # Malzeme açıkça verilir: trimesh varsayılanı baseColorFactor 0.4 (doku %40 parlaklıkta, koyu görünür)
+    # ve metallicFactor boş (glTF'te 1 = metal sayılır).
+    material = trimesh.visual.material.PBRMaterial(
+        baseColorTexture=image, baseColorFactor=[255, 255, 255, 255], metallicFactor=0.0, roughnessFactor=0.8
+    )
     mesh = trimesh.Trimesh(
-        glb_verts, glb_faces, visual=trimesh.visual.TextureVisuals(uv=glb_uv, image=image), process=False
+        glb_verts, glb_faces, visual=trimesh.visual.TextureVisuals(uv=glb_uv, material=material), process=False
     )
     mesh.export(job_dir / "model.glb", file_type="glb")
 
