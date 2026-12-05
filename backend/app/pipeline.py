@@ -18,7 +18,7 @@ from pathlib import Path
 
 from app import cache, config
 
-STEPS = ["check", "landmarks", "fit", "face_contour", "profile", "nose_contour", "nose_vggt", "texture", "regions", "export"]
+STEPS = ["check", "landmarks", "focal", "fit", "face_contour", "profile", "nose_contour", "nose_vggt", "texture", "regions", "export"]
 
 
 class PhotoError(Exception):
@@ -104,7 +104,7 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
         res.mode = "safe"
         traceback.print_exc()
 
-    from core import export, face_contour, fit, landmarks, nose_contour, nose_vggt, photo_check, profile, regions, texture
+    from core import export, face_contour, fit, focal, landmarks, nose_contour, nose_vggt, photo_check, profile, regions, texture
 
     flame = _MODELS.get("flame")
 
@@ -114,6 +114,16 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
         raise PhotoError(chk)
     res.warnings += [m for p in chk["photos"].values() for m in p.get("messages", []) if p.get("ok")]
     lms = step("landmarks", landmarks.detect_all, inputs, _MODELS.get("landmarker"))
+
+    # 1b) Odak uzaklığı: EXIF yoksa (WhatsApp vb.) yüz çevresine en iyi oturan odak seçilir
+    try:
+        foc = step("focal", focal.choose, lms, inputs, flame)
+        lms = focal.apply(lms, float(foc["f35"]))
+        if not int(foc["exif"]):
+            res.warnings.append(f"Fotoğraflarda kamera bilgisi (EXIF) yok: odak uzaklığı {float(foc['f35']):.0f} mm tahmin edildi.")
+    except Exception as e:  # noqa: BLE001  (odak tahmini çökerse varsayılan odakla devam)
+        traceback.print_exc()
+        res.warnings.append(f"Odak tahmini çalışmadı ({type(e).__name__}): varsayılan odak kullanıldı.")
 
     # 2) Temel kafa (çökerse model yok)
     fitted = step("fit", fit.fit_multiview, lms, flame)

@@ -264,6 +264,8 @@ def estimate(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None) 
     for a in names:
         rgb, f35 = load_rgb(inputs[a])
         h, w = rgb.shape[:2]
+        if not f35 and "f_front" in fitted and lms and "front_hw" in lms:
+            f35 = float(fitted["f_front"]) / float(max(lms["front_hw"])) * 36.0   # core/focal tahmini (aynı çekim)
         f = (f35 or DEFAULT_F35_MM) / 36.0 * max(h, w)
         mask = foreground_mask(rgb)
         if mask is None:
