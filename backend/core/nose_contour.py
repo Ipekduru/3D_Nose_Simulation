@@ -225,13 +225,16 @@ def refine_landmarks(verts, fitted: dict, lms: dict, inputs: dict, faces: np.nda
 # ---------------------------------------------------------------------------
 SIL_REGION_MM = 45.0
 SIL_MIN_YAW = 20.0      # bundan küçük |yaw| görünümde siluet kullanılmaz
-SEARCH_PX = (-25, 45)   # normal boyunca arama (− içeri, + dışarı)
+SEARCH_PX = (-25, 45)   # normal boyunca arama (− içeri, + dışarı), REF_SPAN_PX boyutundaki yüz için
+REF_SPAN_PX = 620.0     # test fotoğraflarında (1200×1600) yüz noktalarının köşegeni ~590–660 px
 ROUNDS = 8
 ITERS_PER_ROUND = 120
 W_SIL = 1.0
 W_FRONT = 1.0
 W_SIL_LAP = 300.0
 W_SIL_MAG = 1.0
+MAX_MOVE_MM = 20.0     # güvenlik freni: bundan fazla oynatma şüpheli
+NO_GAIN_RATIO = 0.9    # güvenlik freni: siluet hatası en az %10 azalmalı
 
 
 def _edge_pairs(faces: np.ndarray):
@@ -261,7 +264,7 @@ def _sample(img, uv):
     return out
 
 
-def _silhouette_targets(v, head_faces, faces, pairs, region_mask, Rt, f, w, h, gx, gy, strength_min):
+def _silhouette_targets(v, head_faces, faces, pairs, region_mask, Rt, f, w, h, gx, gy, strength_min, px=1.0):
     """Bu görünümde bölgedeki siluet köşeleri, 2D dış normalleri ve fotoğraftaki kenar hedefleri."""
     import cv2
 
@@ -285,10 +288,11 @@ def _silhouette_targets(v, head_faces, faces, pairs, region_mask, Rt, f, w, h, g
     mx, my = cv2.Sobel(sm, cv2.CV_32F, 1, 0), cv2.Sobel(sm, cv2.CV_32F, 0, 1)
     nrm = -np.stack([_sample(mx, uv[cv_]), _sample(my, uv[cv_])], -1)    # dışarı
     nrm /= np.linalg.norm(nrm, axis=1, keepdims=True) + 1e-9
-    s = np.arange(SEARCH_PX[0], SEARCH_PX[1] + 1, dtype=np.float32)
+    # Arama mesafesi yüzün fotoğraftaki boyutuyla ölçeklenir (düşük çözünürlükte aynı mm)
+    s = np.arange(round(SEARCH_PX[0] * px), round(SEARCH_PX[1] * px) + 1, dtype=np.float32)
     pts = uv[cv_, None, :] + s[None, :, None] * nrm[:, None, :]
     g = np.abs(_sample(gx, pts) * nrm[:, None, 0] + _sample(gy, pts) * nrm[:, None, 1])
-    g = g * (1.0 - 0.3 * np.abs(s) / max(abs(SEARCH_PX[0]), SEARCH_PX[1]))[None]   # yakına hafif öncelik
+    g = g * (1.0 - 0.3 * np.abs(s) / max(abs(s[0]), s[-1]))[None]   # yakına hafif öncelik
     best = g.argmax(1)
     ok = g[np.arange(len(cv_)), best] > strength_min
     tgt = uv[cv_] + s[best][:, None] * nrm
@@ -350,7 +354,9 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
     cams = {a: cam(a) for a in side}
     for a in side:
         g = cv2.cvtColor(load_rgb(inputs[a])[0], cv2.COLOR_RGB2GRAY).astype(np.float32)
-        g = cv2.GaussianBlur(g, (0, 0), 2)
+        span = float(np.linalg.norm(lms[f"{a}_pts"].max(0) - lms[f"{a}_pts"].min(0)))
+        cams[a]["px"] = float(np.clip(span / REF_SPAN_PX, 0.25, 4.0))
+        g = cv2.GaussianBlur(g, (0, 0), max(0.8, 2 * cams[a]["px"]))
         cams[a]["gx"], cams[a]["gy"] = cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)
         cams[a]["smin"] = float(np.percentile(np.hypot(cams[a]["gx"], cams[a]["gy"]), 90))
     fc = cam(front)
@@ -365,7 +371,7 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
         tg = {}
         for a, c in cams.items():
             r = _silhouette_targets(vcur, head_faces, faces, pairs, region_mask, c["Rt"], c["f"], c["w"], c["h"],
-                                    c["gx"], c["gy"], c["smin"])
+                                    c["gx"], c["gy"], c["smin"], c["px"])
             if r is not None and len(r[0]):
                 tg[a] = tuple(torch.as_tensor(x, device=dev) for x in r)
                 if rnd == 0:
@@ -393,10 +399,24 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
         out = V.index_add(0, reg_t, D).cpu().numpy()
     for a, c in cams.items():
         r = _silhouette_targets(out, head_faces, faces, pairs, region_mask, c["Rt"], c["f"], c["w"], c["h"],
-                                c["gx"], c["gy"], c["smin"])
+                                c["gx"], c["gy"], c["smin"], c["px"])
         if r is not None and len(r[0]):
             uv1, _ = _project_np(out[r[0]], c["Rt"], c["f"], c["w"], c["h"])
             diag[f"sil_after_{a}"] = np.float32(np.abs(((r[2] - uv1) * r[1]).sum(1)).mean())
     disp = np.linalg.norm(out - verts, axis=1) * 1000
+
+    # Güvenlik freni: sonuç şüpheliyse burnu oynatma, oturtma çıktısını aynen döndür.
+    before = [float(diag[k]) for k in diag if k.startswith("sil_before_")]
+    after = [float(diag[k]) for k in diag if k.startswith("sil_after_")]
+    reason = 0
+    if not np.isfinite(out).all():
+        reason = 1                                   # sayısal bozulma
+    elif disp.max() > MAX_MOVE_MM:
+        reason = 2                                   # burun aşırı oynadı (yanlış kenara yapışma)
+    elif not before or not after or np.mean(after) > NO_GAIN_RATIO * np.mean(before):
+        reason = 3                                   # kenara yaklaşamadı (kenar bulunamadı / karışık arka plan)
+    if reason:
+        print(f"[nose_contour] güvenlik freni ({reason}): burun değiştirilmedi")
+        out = verts.copy()
     return {"verts": out, "nose_region": region, "nose_max_mm": np.float32(disp.max()),
-            "nose_mean_mm": np.float32(disp[region].mean()), **diag}
+            "nose_mean_mm": np.float32(disp[region].mean()), "nose_brake": np.int8(reason), **diag}
