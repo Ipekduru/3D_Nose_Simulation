@@ -13,6 +13,10 @@ GEÇİCİ İLK SÜRÜM (A yazdı, B hazır olana kadar akış model üretebilsin
   - Arka plan reddi: düz duvar rengindeki örnekler alınmaz (model kişiden taştığı yer)
   - Alt boyun: ten tonuna uymayan örnek (tişört/yaka) alınmaz
   - Görünmeyen yer (tepe, ense): görünen renkler mesh üzerinde harmonik dolguyla yayılır
+  - Landmark'a göre eğme (WARP): model fotoğrafla birebir örtüşmezse (ör. kaş 18 px kayık) renk yanlış yere
+    düşer. Her fotoğrafta MediaPipe noktası − modeldeki karşılığının izdüşümü farkı ölçülür, mesh üzerinde
+    yumuşak bir alana yayılır (3B Gauss RBF) ve renk o kadar kaydırılarak alınır. Burun noktaları 0'a
+    sabit (burun şekli konturla zaten fotoğrafa oturtuldu); noktalardan uzakta (kulak, ense) kayma 0.
 Dönüş: {"image": (H, W, 3) uint8, "vt": (M, 2), "ft": (F, 3)}
 """
 from __future__ import annotations
@@ -37,16 +41,94 @@ SEEN_FULL_W = 0.05      # toplam ağırlık bunun altındaysa dolgu rengiyle kar
 DIFFUSE_ITERS = 300
 NECK_W0 = 0.3           # FLAME kök ağırlığı bundan büyük = alt boyun
 NECK_AB_DIST = 12.0     # alt boyunda ten renk tonundan (Lab a,b) bundan uzak örnek alınmaz
+WARP = True             # landmark'a göre eğme (lms verilmezse kendiliğinden kapalı)
+WARP_SIGMA_MM = 15.0    # kaymanın yüzeyde yayılma genişliği (noktalar ~5–10 mm aralıklı)
+WARP_REG = 0.1          # RBF düzenlileştirme: tek hatalı noktayı komşularıyla yumuşatır
+WARP_MIN_COS = 0.35     # kameraya bundan yatık bakan noktanın ölçümü kullanılmaz (çapraz fotoğrafta uzak yanak)
+WARP_MAX_FRAC = 0.04    # kayma üst sınırı: yüz noktalarının fotoğraftaki genişliğinin bu kadarı (~1000 px yüzde 40 px)
+WARP_NOSE_W = 0.5       # nose_all ağırlığı bundan büyük köşeye düşen nokta burun sayılır (kayma 0)
 
 
-def bake(verts, faces, fitted: dict, inputs: dict) -> dict:
-    """Tüm fotoğraflardan doku."""
-    return _bake(verts, faces, fitted, inputs, views=None)
+def bake(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None) -> dict:
+    """Tüm fotoğraflardan doku. lms (landmarks.detect_all) verilirse renk landmark'lara göre eğilir."""
+    return _bake(verts, faces, fitted, inputs, views=None, lms=lms)
 
 
-def bake_front_only(verts, faces, fitted: dict, inputs: dict) -> dict:
-    """Güvenli mod: yalnız ön fotoğraftan izdüşüm. bake() çökerse pipeline bunu çağırır."""
-    return _bake(verts, faces, fitted, inputs, views=["front"])
+def bake_front_only(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None) -> dict:
+    """Güvenli mod: yalnız ön fotoğraftan izdüşüm, eğme yok. bake() çökerse pipeline bunu çağırır."""
+    return _bake(verts, faces, fitted, inputs, views=["front"], lms=None)
+
+
+_EMB = {}
+
+
+def _embedding(faces):
+    from core.flame import embedding as emb_mod
+
+    if "e" not in _EMB:
+        _EMB["e"] = emb_mod.load(config.MP_EMBEDDING, faces)
+    return _EMB["e"]
+
+
+def _nose_vertex_weight(n_verts):
+    """FLAME köşe başına nose_all ağırlığı (core/nose_regions.json)."""
+    import json
+    from pathlib import Path
+
+    w = np.zeros(n_verts)
+    d = json.loads(Path(__file__).with_name("nose_regions.json").read_text(encoding="utf-8"))
+    r = d["regions"]["nose_all"]
+    idx = np.asarray(r["indices"], np.int64)
+    ok = idx < n_verts
+    w[idx[ok]] = np.asarray(r["weights"], np.float64)[ok]
+    return w
+
+
+def _warp_field(verts, l3, disp, fixed, sigma):
+    """Landmark kaymalarını mesh köşelerine yayar (3B Gauss RBF, düzenlileştirmeli).
+
+    l3 (K, 3) nokta konumu (m), disp (K, 2) piksel kayması, fixed (K,) True → hedef 0 (burun).
+    Dönüş (V, 2): her köşenin kayması; noktalardan ~3σ uzakta 0'a iner.
+    """
+    if len(l3) == 0:
+        return np.zeros((len(verts), 2))
+    d = np.where(fixed[:, None], 0.0, disp)
+    s2 = 2.0 * sigma * sigma
+    K = np.exp(-((l3[:, None] - l3[None]) ** 2).sum(-1) / s2)
+    alpha = np.linalg.solve(K + WARP_REG * np.eye(len(l3)), d)
+    Kv = np.exp(-((verts[:, None] - l3[None]) ** 2).sum(-1) / s2)
+    return Kv @ alpha
+
+
+def _landmark_shift(verts, faces, fn, scene, emb, nose_w, Rt, f, pts, hw):
+    """Bir fotoğraf için köşe başına (V, 2) piksel kayması + ölçülen ham kaymalar (teşhis için)."""
+    import open3d as o3d
+
+    R, t = Rt[:, :3], Rt[:, 3]
+    h, w = float(hw[0]), float(hw[1])
+    l3 = (verts[emb.vert_idx] * emb.bary[..., None]).sum(1)
+    C = -R.T @ t
+    dvec = C - l3
+    dist = np.linalg.norm(dvec, axis=1)
+    dvec /= dist[:, None]
+    cos = (fn[emb.faces] * dvec).sum(1)
+    rays = o3d.core.Tensor(np.concatenate([l3 + dvec * 1e-4, dvec], 1).astype(np.float32))
+    hit = scene.cast_rays(rays)["t_hit"].numpy()
+    vis = (cos > WARP_MIN_COS) & (~np.isfinite(hit) | (hit > dist - 2e-3))
+    pc = l3 @ R.T + t
+    z = np.maximum(-pc[:, 2], 1e-6)
+    proj = np.stack([w / 2 + f * pc[:, 0] / z, h / 2 - f * pc[:, 1] / z], 1)
+    target = np.asarray(pts, np.float64)[emb.mp_idx]
+    disp = target - proj
+    span = float(np.linalg.norm(target.max(0) - target.min(0)))
+    cap = WARP_MAX_FRAC * span
+    mag = np.linalg.norm(disp, axis=1)
+    vis &= mag < 2.0 * cap                                     # çok uzak = MediaPipe hatası, kullanılmaz
+    disp *= np.minimum(1.0, cap / np.maximum(mag, 1e-9))[:, None]
+    fixed = nose_w[emb.vert_idx].max(1) > WARP_NOSE_W
+    keep = vis | fixed                                         # görünmeyen burun noktası da 0'a sabit kalır
+    field = _warp_field(verts, l3[keep], disp[keep], fixed[keep], WARP_SIGMA_MM / 1000.0)
+    return field, mag[vis & ~fixed]
 
 
 def _face_uv_weight(v: np.ndarray) -> np.ndarray:
@@ -164,7 +246,7 @@ def _diffuse_fill(n_verts, faces, fid, bary, col, alpha):
     return (vc[faces[fid]] * bary[..., None]).sum(1)
 
 
-def _bake(verts, faces, fitted, inputs, views=None):
+def _bake(verts, faces, fitted, inputs, views=None, lms=None):
     import cv2
     import open3d as o3d
 
@@ -187,12 +269,28 @@ def _bake(verts, faces, fitted, inputs, views=None):
     if not names:
         raise ValueError("Doku için kamerası olan fotoğraf yok")
 
+    warp_ok = WARP and lms is not None
+    if warp_ok:
+        try:
+            emb = _embedding(faces)
+            nose_w = _nose_vertex_weight(len(verts))
+        except Exception:  # noqa: BLE001  — embedding/bölge dosyası yoksa eğmesiz devam
+            warp_ok = False
+    warp_px = {}
+
     # 1) Her fotoğraf için doku piksellerinin rengi ve ağırlığı (cos^p × görünürlük × arka plan değil)
     cols, wts = {}, {}
     for a in names:
         Rt = np.asarray(fitted[f"cam_{a}"], np.float64)
         f = float(fitted[f"f_{a}"])
         R, t = Rt[:, :3], Rt[:, 3]
+        field = None
+        if warp_ok and f"{a}_pts" in lms and f"{a}_hw" in lms:
+            try:                                               # eğme hatası dokuyu bozmasın: o fotoğraf eğmesiz
+                field, raw = _landmark_shift(verts, faces, fn, scene, emb, nose_w, Rt, f, lms[f"{a}_pts"], lms[f"{a}_hw"])
+                warp_px[a] = float(np.median(raw)) if len(raw) else 0.0
+            except Exception:  # noqa: BLE001
+                field = None
         C = -R.T @ t                                           # kamera merkezi (dünya)
         d = C - P
         dist = np.linalg.norm(d, axis=1)
@@ -211,6 +309,9 @@ def _bake(verts, faces, fitted, inputs, views=None):
         z = np.maximum(-pc[:, 2], 1e-6)
         u = w / 2 + f * pc[:, 0] / z
         v = h / 2 - f * pc[:, 1] / z
+        if field is not None:                                  # rengi fotoğraftaki özelliğin gerçek yerinden al
+            D = (field[faces[fid[vis]]] * bary[vis][..., None]).sum(1)
+            u, v = u + D[:, 0], v + D[:, 1]
         inside = (u >= 0) & (u < w - 1) & (v >= 0) & (v < h - 1)
         idx, u, v = vis[inside], u[inside], v[inside]
         if bg is not None:                                     # modelin fotoğraftaki kişiden taşan yeri: duvar rengi
@@ -279,4 +380,5 @@ def _bake(verts, faces, fitted, inputs, views=None):
     tex[filled == 0] = np.clip(np.median(col, 0), 0, 255).astype(np.uint8)
     out = {"image": tex, "vt": vt, "ft": ft, "seen_ratio": np.float32(seen.mean()), "views_used": np.array(names)}
     out.update({f"gain_{a}": np.float32(g) for a, g in gains.items()})
+    out.update({f"warp_px_{a}": np.float32(x) for a, x in warp_px.items()})   # ölçülen ortanca kayma (teşhis)
     return out
