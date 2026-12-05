@@ -16,6 +16,53 @@ export const VIEWS = {
 };
 const DISTANCE = 0.45; // metre
 
+/**
+ * Yumuşak köşe normalleri. GLB'de normal yok → GLTFLoader düz gölgeleme açar, her üçgen ayrı bir yüzey
+ * gibi görünür (köşeli, "pikselli" görüntü). Doku için UV dikişlerinde köşeler kopyalandığından
+ * computeVertexNormals dikişte çizgi bırakır; burada aynı konumdaki köşeler tek köşe sayılır.
+ */
+function smoothNormals(geom) {
+  const pos = geom.attributes.position;
+  const n = pos.count, p = pos.array;
+  let weld = geom.userData.weld;
+  if (!weld) {   // köşe → birleşik köşe (araçlar dikiş kopyalarını aynı oynattığı için bir kez yeterli)
+    const map = new Map();
+    weld = new Int32Array(n);
+    for (let i = 0; i < n; i++) {
+      const k = `${Math.round(p[i * 3] * 1e6)},${Math.round(p[i * 3 + 1] * 1e6)},${Math.round(p[i * 3 + 2] * 1e6)}`;
+      let w = map.get(k);
+      if (w === undefined) { w = map.size; map.set(k, w); }
+      weld[i] = w;
+    }
+    geom.userData.weld = weld;
+    geom.userData.weldCount = map.size;
+  }
+  const acc = new Float32Array(geom.userData.weldCount * 3);
+  const idx = geom.index ? geom.index.array : null;
+  const tri = idx ? idx.length / 3 : n / 3;
+  for (let t = 0; t < tri; t++) {
+    const a = idx ? idx[t * 3] : t * 3, b = idx ? idx[t * 3 + 1] : t * 3 + 1, c = idx ? idx[t * 3 + 2] : t * 3 + 2;
+    const ux = p[b * 3] - p[a * 3], uy = p[b * 3 + 1] - p[a * 3 + 1], uz = p[b * 3 + 2] - p[a * 3 + 2];
+    const vx = p[c * 3] - p[a * 3], vy = p[c * 3 + 1] - p[a * 3 + 1], vz = p[c * 3 + 2] - p[a * 3 + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;   // alanla ağırlıklı
+    for (const v of [a, b, c]) {
+      const w = weld[v] * 3;
+      acc[w] += nx; acc[w + 1] += ny; acc[w + 2] += nz;
+    }
+  }
+  let nrm = geom.attributes.normal;
+  if (!nrm || nrm.count !== n) {
+    nrm = new THREE.BufferAttribute(new Float32Array(n * 3), 3);
+    geom.setAttribute('normal', nrm);
+  }
+  for (let i = 0; i < n; i++) {
+    const w = weld[i] * 3;
+    const l = Math.hypot(acc[w], acc[w + 1], acc[w + 2]) || 1;
+    nrm.array[i * 3] = acc[w] / l; nrm.array[i * 3 + 1] = acc[w + 1] / l; nrm.array[i * 3 + 2] = acc[w + 2] / l;
+  }
+  nrm.needsUpdate = true;
+}
+
 export function createViewer(container) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(window.devicePixelRatio);
@@ -65,17 +112,22 @@ export function createViewer(container) {
     if (model) scene.remove(model);
     model = gltf.scene;
     // glTF'te metalik değer verilmezse 1 sayılır; ortam haritası olmadan model kararır → deri gibi mat yap
+    const aniso = renderer.capabilities.getMaxAnisotropy();
     model.traverse((o) => {
       if (!o.isMesh) return;
+      smoothNormals(o.geometry);
       for (const m of [].concat(o.material)) {
         if ('metalness' in m) m.metalness = 0;
         if ('roughness' in m) m.roughness = 0.75;
+        m.flatShading = false;                       // GLTFLoader normalsiz modelde açıyor
+        if (m.map) { m.map.anisotropy = aniso; m.map.needsUpdate = true; }   // yandan bakınca doku keskin kalır
+        m.needsUpdate = true;
       }
     });
     scene.add(model);
     if (before) scene.remove(before);
     before = model.clone(true);
-    before.traverse((o) => { if (o.isMesh) o.geometry = o.geometry.clone(); });
+    before.traverse((o) => { if (o.isMesh) { o.geometry = o.geometry.clone(); o.geometry.userData = {}; } });
     scene.add(before);
     overlay = null;
     target = anchors.tip ? new THREE.Vector3(...anchors.tip) : new THREE.Box3().setFromObject(model).getCenter(new THREE.Vector3());
@@ -119,6 +171,9 @@ export function createViewer(container) {
     overlay.visible = !!region;
   }
 
+  /** Araçlar köşeleri değiştirdikten sonra gölgelemeyi günceller. */
+  function refreshNormals() { const m = getMesh(); if (m) smoothNormals(m.geometry); }
+
   function setMode(m) { mode = m; }
   function setCurtain(x) { curtain = Math.min(0.95, Math.max(0.05, x)); }
 
@@ -160,5 +215,5 @@ export function createViewer(container) {
     }
   });
 
-  return { renderer, scene, camera, controls, load, setView, getMesh, highlight, setMode, setCurtain };
+  return { renderer, scene, camera, controls, load, setView, getMesh, highlight, setMode, setCurtain, refreshNormals };
 }

@@ -266,7 +266,7 @@ function redraw(values) {
   if (!mesh || !basePositions || !state.regions) return;
   mesh.geometry.attributes.position.array.set(applyTools(basePositions, state.regions, values));
   mesh.geometry.attributes.position.needsUpdate = true;
-  mesh.geometry.computeVertexNormals();
+  viewer.refreshNormals();   // dikişte çizgi bırakmayan yumuşak normaller
 }
 
 // ---------- Başlangıç ----------
