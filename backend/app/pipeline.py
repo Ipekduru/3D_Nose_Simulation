@@ -140,7 +140,7 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
 
     # 4) Doku
     try:
-        tex = step("texture", texture.bake, verts, flame.faces, fitted, inputs, lms)
+        tex = step("texture", texture.bake, verts, flame.faces, fitted, inputs)
     except Exception as e:  # noqa: BLE001
         fallback("texture", e)
         tex = step("texture", texture.bake_front_only, verts, flame.faces, fitted, inputs)
