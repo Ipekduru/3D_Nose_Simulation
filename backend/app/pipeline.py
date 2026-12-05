@@ -18,7 +18,7 @@ from pathlib import Path
 
 from app import cache, config
 
-STEPS = ["check", "landmarks", "fit", "face_contour", "nose_contour", "nose_vggt", "texture", "regions", "export"]
+STEPS = ["check", "landmarks", "fit", "face_contour", "profile", "nose_contour", "nose_vggt", "texture", "regions", "export"]
 
 
 class PhotoError(Exception):
@@ -104,7 +104,7 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
         res.mode = "safe"
         traceback.print_exc()
 
-    from core import export, face_contour, fit, landmarks, nose_contour, nose_vggt, photo_check, regions, texture
+    from core import export, face_contour, fit, landmarks, nose_contour, nose_vggt, photo_check, profile, regions, texture
 
     flame = _MODELS.get("flame")
 
@@ -125,9 +125,22 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
     except Exception as e:  # noqa: BLE001
         fallback("face_contour", e)
 
+    # 2c) ±90° profil kameraları (varsa; yoksa ya da bulunamazsa burun yalnız çaprazlarla)
+    prof = {}
+    if any(a in inputs for a in profile.PROFILE_VIEWS):
+        try:
+            prof = step("profile", profile.estimate, verts, flame.faces, fitted, inputs, lms)
+            missing = [a for a in profile.PROFILE_VIEWS if a in inputs and f"cam_{a}" not in prof]
+            if missing:
+                res.warnings.append(f"Profil fotoğrafı kullanılamadı ({', '.join(missing)}): burun çapraz fotoğraflardan.")
+        except Exception as e:  # noqa: BLE001  (profil olmadan da model çıkar)
+            traceback.print_exc()
+            res.warnings.append(f"Profil adımı çalışmadı ({type(e).__name__}): burun çapraz fotoğraflardan.")
+            prof = {}
+
     # 3a) Burun konturu
     try:
-        verts = step("nose_contour", nose_contour.refine, verts, fitted, lms, inputs)["verts"]
+        verts = step("nose_contour", nose_contour.refine, verts, fitted, lms, inputs, profiles=prof)["verts"]
     except Exception as e:  # noqa: BLE001
         fallback("nose_contour", e)
 
