@@ -128,7 +128,7 @@ for (const pick of ['min', 'max']) {
 {
   const A = regions.anchors, R = regions.regions;
   const flat = personalize(base, regions);
-  const okFlat = flat === regions;
+  const okFlat = flat.regions.dorsum === regions.regions.dorsum && !flat.regions.dorsum_straighten;
   if (!okFlat) failed++;
   console.log(`${okFlat ? '✓' : '✗'} Düz sırtta (şablon) kemer bölgesi değişmiyor`);
 
@@ -169,6 +169,35 @@ for (const pick of ['min', 'max']) {
   for (let i = 0; i < o3.length; i++) if (!inNose.has(Math.floor(i / 3)) && o3[i] !== b2[i]) moved++;
   if (moved) failed++;
   console.log(`${moved ? '✗' : '✓'} Kişiye göre kemer: burun dışında hareket eden ${moved}`);
+}
+
+// 2c) Uç geri alınınca alt sırt takip etmeli (ucun üstünde çentik yok)
+{
+  const A = regions.anchors, R = regions.regions;
+  const reg = personalize(base, regions);
+  const o = applyTools(base, reg, { tip_projection: -4 });
+  check('Uç çıkıklığı −4 (kişiye göre) → tip z', mm(P(o, 'tip')[2] - P(base, 'tip')[2]), -4);
+  // Sırt profilinde (uçun 3 mm üstünden köke) en keskin kırılma, araçtan önceki değeri aşmamalı
+  const bend = (arr) => {
+    const p = R.nose_midline.indices.map((j) => [arr[j * 3 + 1], arr[j * 3 + 2]])
+      .filter(([y]) => y <= A.radix[1] && y >= A.tip[1] + 0.003).sort((a, b) => b[0] - a[0]);
+    let m = 0;
+    for (let i = 1; i < p.length - 1; i++) {
+      const s1 = Math.atan2(p[i][1] - p[i - 1][1], p[i - 1][0] - p[i][0]);
+      const s2 = Math.atan2(p[i + 1][1] - p[i][1], p[i][0] - p[i + 1][0]);
+      m = Math.max(m, Math.abs(s2 - s1) * 180 / Math.PI);
+    }
+    return m;
+  };
+  const b0 = bend(base), b1 = bend(o);
+  const ok = b1 <= b0 + 3;
+  if (!ok) failed++;
+  console.log(`${ok ? '✓' : '✗'} Uç −4 → sırtta en keskin kırılma ${b1.toFixed(0)}° (öncesi ${b0.toFixed(0)}°, eski küre bölgeyle ${bend(applyTools(base, regions, { tip_projection: -4 })).toFixed(0)}°)`);
+  const inNose = new Set(R.nose_all.indices);
+  let moved = 0;
+  for (let i = 0; i < o.length; i++) if (!inNose.has(Math.floor(i / 3)) && o[i] !== base[i]) moved++;
+  if (moved) failed++;
+  console.log(`${moved ? '✗' : '✓'} Kişiye göre uç: burun dışında hareket eden ${moved}`);
 }
 
 // 3) Orijinal dizi değişmemeli

@@ -36,6 +36,9 @@ const HUMP_MIN_MM = 0.5;          // bundan küçük kemer yok sayılır → şa
 const HUMP_SMOOTH_MM = 2.5;       // profil yumuşatma (Gauss σ)
 const HUMP_TAPER_MM = 3.0;        // kök ve uç üstü uçlarında sıfıra iniş
 const DORSUM_CORE_X = 4.0, DORSUM_EDGE_X = 9.0;
+// Uç hareketi: build_regions.py'deki uç bölgesi, ama geçişi sırt boyunca (uçtan köke doğru) uzatılmış
+const TIP_CORE_R = 8.5, TIP_EDGE_R = 15.0;
+const TIP_UP_STRETCH = 2.5;
 
 const smoothstep = (e0, e1, x) => {
   const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
@@ -60,6 +63,39 @@ const lerpTable = (xs, ys, x) => {   // xs artan; uçlarda sabit
  * @returns regions kopyası: regions.dorsum (kemere ortalanmış), regions.dorsum_straighten, hump_mm, anchors.dorsum_hump
  */
 export function personalize(base, regions) {
+  return personalizeHump(base, personalizeTip(base, regions));
+}
+
+/**
+ * Uç çıkıklığı ve kalkıklığı için uç bölgesi. Şablondaki uç bölgesi küre biçiminde (15 mm): uç 4 mm geri
+ * alınınca hemen üstündeki uç üstü ve alt sırt yerinde kalıyor, ucun üstünde çentik oluşuyordu
+ * (cerrahide "polly beak"). Burada çekirdek aynı, ama geçiş sırt doğrultusunda TIP_UP_STRETCH kat uzun:
+ * uç hareket edince alt sırt azalarak takip eder. Uç köşesinde ağırlık 1 (ölçek kuralı).
+ */
+function personalizeTip(base, regions) {
+  const A = regions?.anchors, R = regions?.regions;
+  if (!base || !A?.tip || !A?.radix || !R?.nose_all) return regions;
+  const t = A.tip;
+  let ux = A.radix[0] - t[0], uy = A.radix[1] - t[1], uz = A.radix[2] - t[2];
+  const L = Math.hypot(ux, uy, uz);
+  if (!L) return regions;
+  ux /= L; uy /= L; uz /= L;
+  const core = TIP_CORE_R * MM, out = { indices: [], weights: [] };
+  const all = R.nose_all;
+  for (let k = 0; k < all.indices.length; k++) {
+    const j = all.indices[k];
+    const dx = base[j * 3] - t[0], dy = base[j * 3 + 1] - t[1], dz = base[j * 3 + 2] - t[2];
+    const a = dx * ux + dy * uy + dz * uz;                       // sırt doğrultusunda (köke doğru +)
+    const perp = Math.hypot(dx - a * ux, dy - a * uy, dz - a * uz);
+    const along = a > core ? core + (a - core) / TIP_UP_STRETCH : a;
+    const r = Math.hypot(perp, along) / MM;
+    const w = all.weights[k] * (1 - smoothstep(TIP_CORE_R, TIP_EDGE_R, r));
+    if (w > 1e-4) { out.indices.push(j); out.weights.push(w); }
+  }
+  return { ...regions, regions: { ...R, tip_move: out } };
+}
+
+function personalizeHump(base, regions) {
   const A = regions?.anchors, R = regions?.regions;
   if (!base || !A?.radix || !A?.supratip || !A?.tip || !R?.nose_midline || !R?.nose_all) return regions;
   const yr = A.radix[1], ys = A.supratip[1], yt = A.tip[1];
@@ -232,7 +268,7 @@ export function applyTools(base, regions, values) {
     shiftZ('dorsum', hump);
   }
   shiftZ('supratip', values.supratip && -values.supratip);   // + : çukur derinleşir (geri)
-  shiftZ('tip', values.tip_projection);      // + : uç öne çıkar
+  shiftZ(R.tip_move ? 'tip_move' : 'tip', values.tip_projection);   // + : uç öne çıkar (alt sırt yumuşakça takip eder)
 
   // Kolumella: + : aşağı iner, profilde daha çok görünür
   const col = values.columella_show;
