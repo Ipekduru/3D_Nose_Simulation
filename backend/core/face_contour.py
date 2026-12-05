@@ -38,7 +38,8 @@ ITERS_PER_ROUND = 60
 LR = 2e-2
 NO_GAIN_RATIO = 0.95
 MAX_LMK_RISE_PX = 1.5
-NECK_ROWS = (0.05, 0.18)       # çene altı tarama satırları (yüz boyutuna oranla); yaka genelde daha aşağıda
+NECK_PITCH = False             # boyun açısı düzeltmesi kapalı: arayüzde boyun daha kötü göründü (5 Ara)
+NECK_ROWS = (0.05, 0.18)      # çene altı tarama satırları (yüz boyutuna oranla); yaka genelde daha aşağıda
 NECK_WALL_DIST = 18.0          # Lab uzaklığı: bundan fazlası "duvar değil"
 NECK_WALL_SPREAD = 15.0        # tarama başı bundan dağınıksa duvar düz değil → satır atlanır
 NECK_SWEEP = np.arange(-10.0, 32.5, 2.5)
@@ -194,8 +195,10 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
                "face_brake": np.int8(0), "face_max_mm": np.float32(disp.max()), "face_mean_mm": np.float32(disp.mean())}
 
     # Boyun açısı: kafa–boyun duruşu fotoğraftaki gibi (gırtlak öne taşmasın, çene–boyun açısı belirgin olsun)
-    deg, per_view = neck_pitch_from_photos(res["verts"], fitted, lms, inputs, faces, lab)
-    res["verts"] = apply_neck_pitch(res["verts"], deg)
+    deg, per_view = 0.0, {}
+    if NECK_PITCH:
+        deg, per_view = neck_pitch_from_photos(res["verts"], fitted, lms, inputs, faces, lab)
+        res["verts"] = apply_neck_pitch(res["verts"], deg)
     res["neck_deg"] = np.float32(deg)
     res.update({f"neck_deg_{a}": np.float32(d) for a, d in per_view.items()})
     return {**res, **{k: np.float32(x) for k, x in diag.items()}}
