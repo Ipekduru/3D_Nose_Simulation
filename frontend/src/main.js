@@ -83,12 +83,25 @@ async function showJob(job) {
   const index = viewer.getMesh()?.geometry.index?.array ?? null;
   setJob(job, personalize(basePositions, regions, index));   // kemer ve uç kişiye göre, bölgeler yumuşatılmış
   showScreen('editor');
+  jobId = job.job_id;
+  cameras = await getJSON(job.cameras_url ?? `/api/files/${job.job_id}/cameras.json`).then((c) => c.views).catch(() => null);
+  if (cameras && !Object.keys(cameras).length) cameras = null;
+  $('compare-seg').querySelector('[data-mode="photo"]').hidden = !cameras;
   setCompare(narrow() ? 'curtain' : 'split');
   goView('front', 'right');
 }
 
+// ---------- Fotoğrafla: model fotoğrafın çekildiği açıdan, perdeyle fotoğrafın üstünde ----------
+let jobId = null, cameras = null;
+async function showPhotoView(id) {
+  if (!cameras) return;
+  const use = cameras[id] ? id : (cameras.front ? 'front' : Object.keys(cameras)[0]);
+  await viewer.setPhotoView(cameras[use], `/api/files/${jobId}/${cameras[use].photo}`);
+  $('photo-note').textContent = use === id ? '' : 'Bu açıdan fotoğraf yok; ön fotoğraf gösteriliyor.';
+}
+
 // ---------- Karşılaştırma: yan yana · perde · yalnız sonrası ----------
-const COMPARE = [['split', 'Yan yana'], ['curtain', 'Perde'], ['single', 'Yalnız sonrası']];
+const COMPARE = [['split', 'Yan yana'], ['curtain', 'Perde'], ['single', 'Yalnız sonrası'], ['photo', 'Fotoğrafla']];
 const stage = document.querySelector('.stage');
 $('compare-seg').innerHTML = COMPARE.map(([id, l]) => `<button type="button" data-mode="${id}" aria-pressed="false">${l}</button>`).join('');
 $('compare-seg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setCompare(b.dataset.mode); });
@@ -96,10 +109,16 @@ let curtainX = 0.5;
 function setCompare(m) {
   stage.dataset.mode = m;
   for (const b of $('compare-seg').children) b.setAttribute('aria-pressed', String(b.dataset.mode === m));
+  const isPhoto = m === 'photo';
   if (m === 'split') compare.sideBySide();
   else if (m === 'curtain') compare.curtain(curtainX);
+  else if (isPhoto) { viewer.setMode('photo'); viewer.setCurtain(curtainX); showPhotoView(toViewId(viewKind, viewSide)); }
   else compare.off();
-  document.querySelector('.curtain-handle').hidden = m !== 'curtain';
+  document.querySelector('.pill-before').textContent = isPhoto ? 'fotoğraf' : 'öncesi';
+  document.querySelector('.pill-after').textContent = isPhoto ? 'model' : 'sonrası';
+  $('photo-note').textContent = '';
+  document.querySelector('.stage-hint').hidden = isPhoto;
+  document.querySelector('.curtain-handle').hidden = m !== 'curtain' && !isPhoto;
   placeHandle();
 }
 function placeHandle() {
@@ -143,6 +162,7 @@ function goView(kindOrId, side = viewSide) {
   if (!VIEW_KINDS.some(([k]) => k === kindOrId)) [kind, side] = fromViewId(kindOrId);   // TOOLS.view gibi bir id geldi
   viewKind = kind; viewSide = side ?? viewSide;
   viewer.setView(toViewId(viewKind, viewSide));
+  if (stage.dataset.mode === 'photo') showPhotoView(toViewId(viewKind, viewSide));
   for (const b of $('view-seg').children) b.setAttribute('aria-pressed', String(b.dataset.kind === viewKind));
   const sided = viewKind === 'profile' || viewKind === 'oblique';
   for (const b of $('side-seg').children) {

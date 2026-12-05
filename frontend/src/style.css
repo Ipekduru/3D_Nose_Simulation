@@ -160,7 +160,7 @@ details[open] > summary::before { transform: rotate(45deg); }
   background: rgba(255,255,255,0.92); border: 1px solid var(--border); color: var(--text-2); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
 .pill-after { color: var(--primary-strong); border-color: var(--primary); }
 .stage[data-mode="split"] .pill-after { position: absolute; left: calc(50% + 0px); }
-.stage[data-mode="curtain"] .pill-after { margin-left: auto; }
+.stage[data-mode="curtain"] .pill-after, .stage[data-mode="photo"] .pill-after { margin-left: auto; }
 .stage[data-mode="single"] .pill-before { display: none; }
 .split-line { display: none; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; margin-left: -1px; background: rgba(255,255,255,0.45); pointer-events: none; }
 .stage[data-mode="split"] .split-line { display: block; }
@@ -254,3 +254,5 @@ input[type=range]:active::-webkit-slider-thumb { transform: scale(1.15); }
   .seg button { padding: 0 var(--s3); }
   .count .cw { display: none; }
 }
+.photo-note { position: absolute; left: var(--s4); bottom: var(--s4); margin: 0; font-size: var(--fs-xs); color: var(--surface); pointer-events: none; }
+.photo-note:empty { display: none; }

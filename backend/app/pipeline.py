@@ -43,6 +43,7 @@ class Result:
             "mode": self.mode,
             "glb_url": f"/api/files/{self.job_id}/model.glb",
             "regions_url": f"/api/files/{self.job_id}/regions.json",
+            "cameras_url": f"/api/files/{self.job_id}/cameras.json",
             "timings": {k: round(v, 2) for k, v in self.timings.items()},
             "total_sec": round(sum(self.timings.values()), 2),
             "warnings": self.warnings,
@@ -173,6 +174,13 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
     t = time.perf_counter()
     export.write(job_dir, verts, flame.faces, tex, reg)
     res.timings["export"] = time.perf_counter() - t
+
+    # 6) Fotoğraf açısı görünümü (kameralar + tarayıcıda açılan fotoğraf kopyaları); çökerse yalnız bu mod yok
+    try:
+        from core import photo_cams
+        photo_cams.write(job_dir, inputs, fitted, prof)
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
 
     _write_timings(job_dir, res)
     return res
