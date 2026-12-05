@@ -87,6 +87,17 @@ def main(args):
         if f"sil_before_{ad}" in nr:
             print(f"  {ad:<8} burun silueti kenara uzaklık {float(nr[f'sil_before_{ad}']):.1f} px → "
                   f"{float(nr.get(f'sil_after_{ad}', np.nan)):.1f} px")
+
+    # Bölgeler + dokusuz GLB (C arayüzde araçları gerçek kafayla deneyebilsin).
+    # UV yok → GLB köşe sırası = FLAME sırası, regions.json indeksleri birebir geçerli.
+    import trimesh
+    from core import export, regions
+    t5 = time.perf_counter()
+    reg = regions.build(nr["verts"])
+    print(f"bölgeler: {time.perf_counter() - t5:.1f}s | " +
+          " ".join(f"{k}:{len(i)}" for k, (i, _) in reg["regions"].items()))
+    trimesh.Trimesh(nr["verts"], flame.faces, process=False).export(OUT / "model.glb", file_type="glb")
+    export._write_regions(OUT, reg, np.arange(len(nr["verts"])), len(nr["verts"]))
     print("çıktı:", OUT)
 
 
