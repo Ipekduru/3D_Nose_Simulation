@@ -3,33 +3,85 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#3CCEDD" />
     <title>3D Burun Simülasyonu</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <header>
       <h1>3D Burun Simülasyonu</h1>
-      <span id="status">Henüz fotoğraf yüklenmedi</span>
-      <span id="timer"></span>
+      <nav id="steps" aria-label="Adımlar">
+        <button type="button" data-step="1" aria-current="step"><span>1</span>Fotoğraflar</button>
+        <button type="button" data-step="2" disabled><span>2</span>Düzenle</button>
+        <button type="button" data-step="3" disabled><span>3</span>Dışa aktar</button>
+      </nav>
+      <p id="status" role="status" aria-live="polite">Henüz fotoğraf yüklenmedi</p>
+      <span id="timer" aria-hidden="true"></span>
     </header>
+
     <main>
-      <section id="upload-panel"></section>
-      <section id="viewer">
-        <div id="overlay" class="overlay">
-          <div class="overlay-box">
-            <div class="spinner" hidden></div>
-            <p class="overlay-title">Henüz fotoğraf yüklenmedi</p>
-            <p class="overlay-sub">Soldaki üç zorunlu fotoğrafı seçin, sonra “Modeli oluştur”a basın.</p>
-            <div class="bar" hidden><span></span></div>
+      <!-- 1) Fotoğraflar -->
+      <section id="screen-upload" class="screen" aria-labelledby="upload-title">
+        <div class="upload-wrap">
+          <p class="eyebrow"><span>01</span> Fotoğraflar</p>
+          <div class="intro">
+            <h2 id="upload-title" class="display">Üç fotoğraf yükle,<br /><em>burnun 3B modeli</em> çıksın.</h2>
+            <p class="lead">Telefonla, iyi ve eşit ışıkta, gözlüksüz ve alnın açık çek. Yüzün kadrajın büyük kısmını kaplasın.
+              Profil fotoğrafları ve video isteğe bağlı; eklersen burun daha doğru çıkar.</p>
+          </div>
+          <div id="upload-panel"></div>
+          <div id="progress" class="progress-card" role="status" hidden>
+            <div class="spinner"></div>
+            <div>
+              <p class="progress-title">Model oluşturuluyor…</p>
+              <p class="progress-sub"></p>
+              <div class="bar"><span></span></div>
+            </div>
           </div>
         </div>
       </section>
-      <aside id="side">
-        <div id="views"></div>
-        <div id="tools"></div>
-        <div id="history"></div>
-        <div id="export"></div>
-      </aside>
+
+      <!-- 2) Düzenle + 3) Dışa aktar -->
+      <section id="screen-editor" class="screen" aria-label="Düzenleme" hidden>
+        <div class="stage card">
+          <div id="viewer" aria-label="3B model: solda öncesi, sağda sonrası"></div>
+          <div class="stage-labels" aria-hidden="true">
+            <span class="pill pill-before">öncesi</span>
+            <span class="pill pill-after">sonrası</span>
+          </div>
+          <div class="split-line" aria-hidden="true"></div>
+          <div class="curtain-handle" role="slider" tabindex="0" aria-label="Perde konumu"
+               aria-valuemin="5" aria-valuemax="95" aria-valuenow="50" hidden><span></span></div>
+          <div class="stage-bar">
+            <div class="seg" id="compare-seg" role="group" aria-label="Karşılaştırma"></div>
+          </div>
+          <p class="stage-hint">Sürükle: döndür · Tekerlek ya da iki parmak: yakınlaştır</p>
+        </div>
+
+        <aside class="panel card" aria-label="Burun araçları">
+          <div class="panel-head">
+            <p class="eyebrow">Referans görünüm</p>
+            <div class="view-controls">
+              <div class="seg" id="view-seg" role="group" aria-label="Görünüm"></div>
+              <div class="seg seg-sm" id="side-seg" role="group" aria-label="Taraf"></div>
+            </div>
+          </div>
+
+          <div class="seg seg-tabs" id="tool-tabs" role="tablist" aria-label="Araç grubu"></div>
+          <div class="tool-grid" id="tools-temel" role="tabpanel" aria-labelledby="tab-temel"></div>
+          <div class="tool-grid" id="tools-ek" role="tabpanel" aria-labelledby="tab-ek" hidden></div>
+
+          <div class="summary" id="summary" aria-live="polite"></div>
+
+          <div class="actions">
+            <div class="actions-left">
+              <button type="button" id="undo" class="ghost"></button>
+              <button type="button" id="reset" class="ghost"></button>
+            </div>
+            <div class="actions-right" id="export"></div>
+          </div>
+        </aside>
+      </section>
     </main>
     <script type="module" src="/src/main.js"></script>
   </body>

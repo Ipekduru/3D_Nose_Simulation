@@ -26,8 +26,6 @@ export function createUpload(container, onSubmit) {
   let busy = false;
 
   container.innerHTML = `
-    <h2>Fotoğraflar</h2>
-    <p class="lead">Telefonla, iyi ve eşit ışıkta, gözlüksüz ve alnınız açık çekin. Yüzünüz kadrajın büyük kısmını kaplasın.</p>
     <div class="slots required-slots"></div>
     <details class="optional">
       <summary>İsteğe bağlı: profil fotoğrafları ve video (sonucu iyileştirir)</summary>
@@ -43,7 +41,7 @@ export function createUpload(container, onSubmit) {
     el.className = 'slot' + (s.required ? ' required' : '');
     el.innerHTML = `
       <div class="slot-head"><b>${s.title}</b><span class="tag">${s.required ? 'Zorunlu' : 'İsteğe bağlı'}</span></div>
-      <label class="drop" tabindex="0">
+      <label class="drop" tabindex="0" aria-label="${s.title} ${s.video ? 'videosu' : 'fotoğrafı'} seç">
         <span class="pose">${s.video ? videoIcon() : poseSVG(s.turn)}</span>
         <span class="preview" hidden></span>
         <span class="drop-text">Seçmek için dokunun ya da buraya sürükleyin</span>

@@ -1,18 +1,31 @@
 // Burun araçları: tek kaynak (CONTRACT §7). Sahibi: C.
+// short: kart başlığı · desc: ne yapar ve + / − yönü · region: dokununca modelde renklenen bölge
 export const TOOLS = [
-  { id: 'dorsal_hump',     label: 'Burun sırtı kemeri',    unit: 'mm',  min: -4, max: 2,  step: 0.1, view: 'right90', level: 'temel' },
-  { id: 'tip_projection',  label: 'Burun ucu çıkıklığı',   unit: 'mm',  min: -4, max: 4,  step: 0.1, view: 'right90', level: 'temel' },
-  { id: 'tip_rotation',    label: 'Burun ucu kalkıklığı',  unit: '°',   min: -15, max: 15, step: 0.5, view: 'right90', level: 'temel' },
-  { id: 'tip_width',       label: 'Burun ucu genişliği',   unit: 'mm',  min: -3, max: 1,  step: 0.1, view: 'front',   level: 'temel' },
-  { id: 'alar_base_width', label: 'Kanat tabanı genişliği', unit: 'mm', min: -4, max: 2,  step: 0.1, view: 'bottom',  level: 'temel' },
-  { id: 'dorsum_width',    label: 'Burun sırtı genişliği', unit: 'mm',  min: -2, max: 2,  step: 0.1, view: 'front',   level: 'temel' },
+  { id: 'dorsal_hump',     label: 'Burun sırtı kemeri',     short: 'Kemer',          unit: 'mm', min: -4, max: 2,   step: 0.1, view: 'right90', level: 'temel', region: 'dorsum',
+    desc: 'Burun sırtındaki çıkıntı. − düzleştirir, + belirginleştirir.' },
+  { id: 'tip_projection',  label: 'Burun ucu çıkıklığı',    short: 'Uç çıkıklığı',   unit: 'mm', min: -4, max: 4,   step: 0.1, view: 'right90', level: 'temel', region: 'tip',
+    desc: 'Ucun yüzden ne kadar öne çıktığı. + öne, − geriye.' },
+  { id: 'tip_rotation',    label: 'Burun ucu kalkıklığı',   short: 'Uç kalkıklığı',  unit: '°',  min: -15, max: 15, step: 0.5, view: 'right90', level: 'temel', region: 'tip',
+    desc: 'Ucun açısı. + yukarı kalkar, − aşağı iner.' },
+  { id: 'tip_width',       label: 'Burun ucu genişliği',    short: 'Uç genişliği',   unit: 'mm', min: -3, max: 1,   step: 0.1, view: 'front',   level: 'temel', region: 'tip',
+    desc: 'Burun ucunun eni. − inceltir, + genişletir.' },
+  { id: 'alar_base_width', label: 'Kanat tabanı genişliği', short: 'Kanat tabanı',   unit: 'mm', min: -4, max: 2,   step: 0.1, view: 'bottom',  level: 'temel', region: 'alar_base',
+    desc: 'Kanatların yüze bağlandığı yerdeki genişlik. − daraltır.' },
+  { id: 'dorsum_width',    label: 'Burun sırtı genişliği',  short: 'Sırt genişliği', unit: 'mm', min: -2, max: 2,   step: 0.1, view: 'front',   level: 'temel', region: 'dorsum_sides',
+    desc: 'Burun sırtının eni. − inceltir, + genişletir.' },
   // Ek araçlar (F14)
-  { id: 'radix',           label: 'Burun kökü',            unit: 'mm',  min: -3, max: 3,  step: 0.1, view: 'right90', level: 'ek' },
-  { id: 'length',          label: 'Burun uzunluğu',        unit: 'mm',  min: -5, max: 5,  step: 0.1, view: 'right90', level: 'ek' },
-  { id: 'supratip',        label: 'Uç üstü çukurluğu',     unit: 'mm',  min: -2, max: 2,  step: 0.1, view: 'right90', level: 'ek' },
-  { id: 'columella_show',  label: 'Delikler arası köprü',  unit: 'mm',  min: -3, max: 3,  step: 0.1, view: 'right90', level: 'ek' },
-  { id: 'alar_flare',      label: 'Kanat açıklığı',        unit: 'mm',  min: -2, max: 2,  step: 0.1, view: 'bottom',  level: 'ek' },
-  { id: 'deviation',       label: 'Eğrilik düzeltme',      unit: '%',   min: 0,  max: 100, step: 1,  view: 'front',   level: 'ek' },
+  { id: 'radix',           label: 'Burun kökü',             short: 'Kök',            unit: 'mm', min: -3, max: 3,   step: 0.1, view: 'right90', level: 'ek', region: 'radix',
+    desc: 'Gözlerin arasındaki başlangıç noktası. + yükseltir, − alçaltır.' },
+  { id: 'length',          label: 'Burun uzunluğu',         short: 'Uzunluk',        unit: 'mm', min: -5, max: 5,   step: 0.1, view: 'right90', level: 'ek', region: 'length',
+    desc: 'Kökten uca uzunluk. + uzatır, − kısaltır; kök yerinde kalır.' },
+  { id: 'supratip',        label: 'Uç üstü çukurluğu',      short: 'Uç üstü',        unit: 'mm', min: -2, max: 2,   step: 0.1, view: 'right90', level: 'ek', region: 'supratip',
+    desc: 'Ucun hemen üstündeki hafif çukur. + derinleştirir, − doldurur.' },
+  { id: 'columella_show',  label: 'Delikler arası köprü',   short: 'Köprü',          unit: 'mm', min: -3, max: 3,   step: 0.1, view: 'right90', level: 'ek', region: 'columella',
+    desc: 'Burun delikleri arasındaki köprü. + yandan daha çok görünür.' },
+  { id: 'alar_flare',      label: 'Kanat açıklığı',         short: 'Kanat açıklığı', unit: 'mm', min: -2, max: 2,   step: 0.1, view: 'bottom',  level: 'ek', region: 'alar_rim',
+    desc: 'Burun deliklerinin dışa açılması. + açar, − daraltır.' },
+  { id: 'deviation',       label: 'Eğrilik düzeltme',       short: 'Eğrilik',        unit: '%',  min: 0,  max: 100, step: 1,   view: 'front',   level: 'ek', region: 'deviation',
+    desc: 'Eğri burnu yüzün orta çizgisine çeker. %100 tam düzeltir.' },
 ];
 
 const MM = 0.001;
