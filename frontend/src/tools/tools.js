@@ -39,6 +39,12 @@ const DORSUM_CORE_X = 4.0, DORSUM_EDGE_X = 9.0;
 // Uç hareketi: build_regions.py'deki uç bölgesi, ama geçişi sırt boyunca (uçtan köke doğru) uzatılmış
 const TIP_CORE_R = 8.5, TIP_EDGE_R = 15.0;
 const TIP_UP_STRETCH = 2.5;
+const TIP_BACK_STRETCH = 1.5;   // uçun arkasına (kanatlara doğru) geçiş bu kat uzun
+const TIP_SIDE_STRETCH = 1.5;   // yanlara doğru
+// Kolumella (build_regions ile aynı nokta; geçiş çalışma anında). Stres testiyle seçildi:
+// + (aşağı iner) geniş geçiş ister; − (yukarı çekilir) dar ister, yoksa burun deliği kenarı içeri ezilir.
+const COL_DOWN = { core: 2.0, edge: 12.0, coreX: 3.0, edgeX: 9.0 };   // şablon: 27° → 13°
+const COL_UP = { core: 2.0, edge: 9.0, coreX: 2.0, edgeX: 5.0 };      // şablon: 23° → 22°
 
 const smoothstep = (e0, e1, x) => {
   const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
@@ -63,7 +69,7 @@ const lerpTable = (xs, ys, x) => {   // xs artan; uçlarda sabit
  * @returns regions kopyası: regions.dorsum (kemere ortalanmış), regions.dorsum_straighten, hump_mm, anchors.dorsum_hump
  */
 export function personalize(base, regions, index = null, opts = {}) {
-  const r = personalizeHump(base, personalizeLength(base, personalizeTip(base, regions)));
+  const r = personalizeHump(base, personalizeColumella(base, personalizeLength(base, personalizeTip(base, regions))));
   return index ? smoothRegions(base, index, r, opts) : r;
 }
 
@@ -71,7 +77,7 @@ export function personalize(base, regions, index = null, opts = {}) {
 // Stres testiyle seçildi: 3 adım en iyisi (6 ve 10 geçişi fazla yayıyor). Genişlik araçları ve uzunluk
 // dışarıda: burun deliğinin iç ve dış yüzeyi ağda komşu, yumuşatınca ağırlık deliğin içine sızıp kırışıyor.
 const SMOOTH_ITERS = 3;
-const SMOOTH_REGIONS = ['tip', 'tip_move', 'columella', 'supratip', 'radix'];
+const SMOOTH_REGIONS = ['tip', 'tip_move', 'columella', 'columella_up', 'supratip', 'radix'];
 
 /**
  * Bölge ağırlıklarını burun yüzeyinde yumuşatır. Şablondaki bölgeler mesafe eşikleriyle (smoothstep) kurulu;
@@ -152,13 +158,33 @@ function personalizeTip(base, regions) {
     const j = all.indices[k];
     const dx = base[j * 3] - t[0], dy = base[j * 3 + 1] - t[1], dz = base[j * 3 + 2] - t[2];
     const a = dx * ux + dy * uy + dz * uz;                       // sırt doğrultusunda (köke doğru +)
-    const perp = Math.hypot(dx - a * ux, dy - a * uy, dz - a * uz);
+    const px = dx - a * ux, py = dy - a * uy, pz = dz - a * uz;
+    const perp = Math.hypot(px / TIP_SIDE_STRETCH, py, pz < 0 ? pz / TIP_BACK_STRETCH : pz);
     const along = a > core ? core + (a - core) / TIP_UP_STRETCH : a;
     const r = Math.hypot(perp, along) / MM;
     const w = all.weights[k] * (1 - smoothstep(TIP_CORE_R, TIP_EDGE_R, r));
     if (w > 1e-4) { out.indices.push(j); out.weights.push(w); }
   }
   return { ...regions, regions: { ...R, tip_move: out } };
+}
+
+/** Kolumella bölgeleri (aşağı / yukarı): dayanaktan uzaklık (çekirdekte 1) × orta çizgiden yanal geçiş. */
+function personalizeColumella(base, regions) {
+  const A = regions?.anchors, R = regions?.regions;
+  if (!base || !A?.columella || !A?.tip || !R?.nose_all) return regions;
+  const c = A.columella, cx = A.tip[0], all = R.nose_all;
+  const build = (q) => {
+    const out = { indices: [], weights: [] };
+    for (let k = 0; k < all.indices.length; k++) {
+      const j = all.indices[k];
+      const x = base[j * 3], y = base[j * 3 + 1], z = base[j * 3 + 2];
+      const r = Math.hypot(x - c[0], y - c[1], z - c[2]) / MM;
+      const w = all.weights[k] * (1 - smoothstep(q.core, q.edge, r)) * (1 - smoothstep(q.coreX, q.edgeX, Math.abs(x - cx) / MM));
+      if (w > 1e-4) { out.indices.push(j); out.weights.push(w); }
+    }
+    return out;
+  };
+  return { ...regions, regions: { ...R, columella: build(COL_DOWN), columella_up: build(COL_UP) } };
 }
 
 // Uzunluk: kökten uca doğru artan pay × kanat tabanı ve burun altından uzaklık (sabit noktalar)
@@ -376,7 +402,7 @@ export function applyTools(base, regions, values) {
   const col = values.columella_show;
   if (col && R.columella) {
     const d = col * MM;
-    const reg = R.columella;
+    const reg = col < 0 && R.columella_up ? R.columella_up : R.columella;   // yukarı çekerken dar bölge
     for (let k = 0; k < reg.indices.length; k++) out[reg.indices[k] * 3 + 1] -= d * reg.weights[k];
   }
 

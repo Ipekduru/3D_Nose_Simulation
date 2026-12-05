@@ -205,7 +205,8 @@ for (const pick of ['min', 'max']) {
   const index = readGlbIndices(join(dir, 'model.glb'));
   const reg = personalize(base, regions, index);
   for (const [tool, val, anc, ax, sign] of [['tip_projection', 3, 'tip', 2, 1], ['radix', 2, 'radix', 2, 1],
-    ['supratip', 1.5, 'supratip', 2, -1], ['tip_projection', -4, 'tip', 2, 1]]) {
+    ['supratip', 1.5, 'supratip', 2, -1], ['tip_projection', -4, 'tip', 2, 1],
+    ['columella_show', 2, 'columella', 1, -1], ['columella_show', -2, 'columella', 1, -1]]) {
     const o = applyTools(base, reg, { [tool]: val });
     check(`Yumuşatılmış ${tool} ${val} → ${anc}`, mm(P(o, anc)[ax] - P(base, anc)[ax]), sign * val);
   }

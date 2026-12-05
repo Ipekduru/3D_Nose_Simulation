@@ -120,6 +120,19 @@ function measure(values) {
   return { crease, flips, stretch, squash, ridge: rd, bad, at: worst >= 0 ? where(worst) : '-' };
 }
 
+// Teşhis: DETAIL='{"tip_projection":-4}' → en çok sertleşen 6 kenar (önceki açı, artış, üçgen boyu, yer)
+if (process.env.DETAIL) {
+  const P = applyTools(base, regions, JSON.parse(process.env.DETAIL));
+  const N = tris.map((t) => normal(P, t));
+  const list = pairs.map((e, k) => ({ e, k, inc: angle(N[e.t[0]], N[e.t[1]]) - baseDih[k] })).sort((a, b) => b.inc - a.inc).slice(0, 6);
+  for (const { e, k, inc } of list) {
+    const len = dist(base, e.p, e.q) * 1000;
+    const facing = (baseN[e.t[0]][2] + baseN[e.t[1]][2]) / 2;
+    console.log(`artış ${inc.toFixed(0)}°  önceki açı ${baseDih[k].toFixed(0)}°  kenar ${len.toFixed(1)} mm  yüzey ${facing > 0.3 ? 'öne' : facing < -0.3 ? 'arkaya' : 'yana/aşağı'} bakıyor  ${where(e.p)}`);
+  }
+  process.exit(0);
+}
+
 // --- Senaryolar ---
 const T = Object.fromEntries(TOOLS.map((t) => [t.id, t]));
 const S = [];
