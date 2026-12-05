@@ -80,7 +80,8 @@ async function showJob(job) {
   await viewer.load(job.glb_url, regions.anchors);
   basePositions = viewer.getMesh()?.geometry.attributes.position.array.slice() ?? null;
   hasModel = true;
-  setJob(job, personalize(basePositions, regions));   // kemer kişinin kendi burnuna göre
+  const index = viewer.getMesh()?.geometry.index?.array ?? null;
+  setJob(job, personalize(basePositions, regions, index));   // kemer ve uç kişiye göre, bölgeler yumuşatılmış
   showScreen('editor');
   setCompare(narrow() ? 'curtain' : 'split');
   goView('front', 'right');

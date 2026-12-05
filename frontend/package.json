@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node tests/tools.test.mjs ../outputs/template"
+    "test": "node tests/tools.test.mjs ../outputs/template",
+    "stress": "node tests/stress.mjs"
   },
   "dependencies": {
     "three": "^0.170.0"

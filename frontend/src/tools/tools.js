@@ -62,8 +62,74 @@ const lerpTable = (xs, ys, x) => {   // xs artan; uçlarda sabit
  * Kemer HUMP_MIN_MM'den küçükse (düz sırt, şablon) regions aynen döner.
  * @returns regions kopyası: regions.dorsum (kemere ortalanmış), regions.dorsum_straighten, hump_mm, anchors.dorsum_hump
  */
-export function personalize(base, regions) {
-  return personalizeHump(base, personalizeTip(base, regions));
+export function personalize(base, regions, index = null, opts = {}) {
+  const r = personalizeHump(base, personalizeLength(base, personalizeTip(base, regions)));
+  return index ? smoothRegions(base, index, r, opts) : r;
+}
+
+// Bölge ağırlığı yumuşatma: mesh üzerinde kaç adım (her adım ~1 kenar, ~3 mm) ve hangi bölgeler
+// Stres testiyle seçildi: 3 adım en iyisi (6 ve 10 geçişi fazla yayıyor). Genişlik araçları ve uzunluk
+// dışarıda: burun deliğinin iç ve dış yüzeyi ağda komşu, yumuşatınca ağırlık deliğin içine sızıp kırışıyor.
+const SMOOTH_ITERS = 3;
+const SMOOTH_REGIONS = ['tip', 'tip_move', 'columella', 'supratip', 'radix'];
+
+/**
+ * Bölge ağırlıklarını burun yüzeyinde yumuşatır. Şablondaki bölgeler mesafe eşikleriyle (smoothstep) kurulu;
+ * kaba ağda (sırtta köşeler 3–4 mm arayla) geçişler dar kalıyor, hareket eden kısımla komşusu arasında
+ * kırışık/çentik oluşuyordu (tests/stress.mjs). Burada:
+ *  - UV dikişindeki kopya köşeler tek köşe sayılır (aynı konum),
+ *  - ağırlığı 1 olan çekirdek sabit kalır (dayanak yine tam değer kadar oynar: ölçek kuralı),
+ *  - geri kalanı komşu ortalamasına doğru SMOOTH_ITERS adım yumuşatılır (geçiş genişler ve düzleşir),
+ *  - sonuç nose_all ağırlığıyla sınırlanır (burnun dışı yine hiç oynamaz).
+ * @param index  üçgen köşe indeksleri (GLB sırası)
+ */
+export function smoothRegions(base, index, regions, { iters = SMOOTH_ITERS, names = SMOOTH_REGIONS } = {}) {
+  const R = regions?.regions;
+  if (!R?.nose_all || !index?.length || iters <= 0) return regions;
+  const n = base.length / 3;
+  const map = new Map(), weld = new Int32Array(n);
+  for (let i = 0; i < n; i++) {
+    const k = `${Math.round(base[i * 3] * 1e6)},${Math.round(base[i * 3 + 1] * 1e6)},${Math.round(base[i * 3 + 2] * 1e6)}`;
+    if (!map.has(k)) map.set(k, map.size);
+    weld[i] = map.get(k);
+  }
+  const m = map.size;
+  const cap = new Float32Array(m);
+  R.nose_all.indices.forEach((j, k) => { cap[weld[j]] = Math.max(cap[weld[j]], R.nose_all.weights[k]); });
+  // Komşuluk yalnız burun ve bir halka çevresi için (hız)
+  const nbr = Array.from({ length: m }, () => new Set());
+  for (let t = 0; t < index.length; t += 3) {
+    const a = weld[index[t]], b = weld[index[t + 1]], c = weld[index[t + 2]];
+    if (!cap[a] && !cap[b] && !cap[c]) continue;
+    nbr[a].add(b).add(c); nbr[b].add(a).add(c); nbr[c].add(a).add(b);
+  }
+  const live = [];
+  for (let v = 0; v < m; v++) if (cap[v] > 0) live.push(v);
+  const out = { ...R };
+  for (const name of names) {
+    const reg = R[name];
+    if (!reg) continue;
+    let w = new Float32Array(m);
+    reg.indices.forEach((j, k) => { w[weld[j]] = Math.max(w[weld[j]], reg.weights[k]); });
+    const pin = w.map((x) => (x >= 0.999 ? 1 : 0));
+    for (let it = 0; it < iters; it++) {
+      const nw = w.slice();
+      for (const v of live) {
+        if (pin[v]) continue;
+        let s = 0;
+        for (const u of nbr[v]) s += w[u];
+        nw[v] = 0.5 * w[v] + 0.5 * (nbr[v].size ? s / nbr[v].size : w[v]);
+      }
+      w = nw;
+    }
+    const sm = { indices: [], weights: [] };
+    for (let i = 0; i < n; i++) {
+      const x = Math.min(w[weld[i]], cap[weld[i]]);
+      if (x > 1e-4) { sm.indices.push(i); sm.weights.push(x); }
+    }
+    out[name] = sm;
+  }
+  return { ...regions, regions: out };
 }
 
 /**
@@ -93,6 +159,42 @@ function personalizeTip(base, regions) {
     if (w > 1e-4) { out.indices.push(j); out.weights.push(w); }
   }
   return { ...regions, regions: { ...R, tip_move: out } };
+}
+
+// Uzunluk: kökten uca doğru artan pay × kanat tabanı ve burun altından uzaklık (sabit noktalar)
+const LEN_FIX_NEAR = 0.0, LEN_FIX_FAR = 24.0;   // mm: sabit noktaya bu kadar yakın 0, bu kadar uzak 1
+
+/**
+ * Uzunluk bölgesi. Şablondaki bölge kanat tabanını yanal ve derinlik eşikleriyle sabit tutuyordu; kanat
+ * kenarıyla uç arasında basamak/kırışık oluşuyordu (stres testi: uzunluk ±5 → ~42°). Burada iki pürüzsüz
+ * çarpan: (1) kökten uca doğrultuda 0 → 1, (2) iki kanat tabanı ve burun altı (subnasale) noktasından uzaklıkla
+ * 0 → 1. Burun ucu ve onunla gelen loblar birlikte hareket eder, kanat tabanı ve dudak yerinde kalır.
+ */
+function personalizeLength(base, regions) {
+  const A = regions?.anchors, R = regions?.regions;
+  if (!base || !A?.tip || !A?.radix || !A?.alar_l || !A?.alar_r || !A?.subnasale || !R?.nose_all) return regions;
+  const t = A.tip, r0 = A.radix;
+  const ux = t[0] - r0[0], uy = t[1] - r0[1], uz = t[2] - r0[2];
+  const L2 = ux * ux + uy * uy + uz * uz;
+  if (!L2) return regions;
+  const fixed = [A.alar_l, A.alar_r, A.subnasale];
+  const keepAt = (x, y, z) => {
+    let d = Infinity;
+    for (const f of fixed) d = Math.min(d, Math.hypot(x - f[0], y - f[1], z - f[2]));
+    return smoothstep(LEN_FIX_NEAR * MM, LEN_FIX_FAR * MM, d);
+  };
+  const tipKeep = keepAt(t[0], t[1], t[2]);   // uçta ağırlık 1 olsun diye bölünür (ölçek kuralı)
+  if (!tipKeep) return regions;
+  const out = { indices: [], weights: [] }, all = R.nose_all;
+  for (let k = 0; k < all.indices.length; k++) {
+    const j = all.indices[k];
+    const x = base[j * 3], y = base[j * 3 + 1], z = base[j * 3 + 2];
+    const along = Math.min(1, Math.max(0, ((x - r0[0]) * ux + (y - r0[1]) * uy + (z - r0[2]) * uz) / L2));
+    const keep = Math.min(1, keepAt(x, y, z) / tipKeep);
+    const w = all.weights[k] * smoothstep(0, 1, along) * keep;
+    if (w > 1e-4) { out.indices.push(j); out.weights.push(w); }
+  }
+  return { ...regions, regions: { ...R, length: out } };
 }
 
 function personalizeHump(base, regions) {
@@ -282,7 +384,7 @@ export function applyTools(base, regions, values) {
   const rot = values.tip_rotation;
   if (rot && R.tip && A.subnasale) {
     const [, py, pz] = A.subnasale;
-    const reg = R.tip;
+    const reg = R.tip_move ?? R.tip;   // uç çıkıklığıyla aynı: uç üstü ve alt sırt yumuşakça takip eder
     for (let k = 0; k < reg.indices.length; k++) {
       const i = reg.indices[k] * 3;
       const a = rot * DEG * reg.weights[k];

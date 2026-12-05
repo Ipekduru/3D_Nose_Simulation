@@ -200,6 +200,26 @@ for (const pick of ['min', 'max']) {
   console.log(`${moved ? '✗' : '✓'} Kişiye göre uç: burun dışında hareket eden ${moved}`);
 }
 
+// 2d) Uygulamadaki gibi (personalize + mesh üzerinde yumuşatma) ölçek kuralı: dayanak tam değer kadar
+{
+  const index = readGlbIndices(join(dir, 'model.glb'));
+  const reg = personalize(base, regions, index);
+  for (const [tool, val, anc, ax, sign] of [['tip_projection', 3, 'tip', 2, 1], ['radix', 2, 'radix', 2, 1],
+    ['supratip', 1.5, 'supratip', 2, -1], ['tip_projection', -4, 'tip', 2, 1]]) {
+    const o = applyTools(base, reg, { [tool]: val });
+    check(`Yumuşatılmış ${tool} ${val} → ${anc}`, mm(P(o, anc)[ax] - P(base, anc)[ax]), sign * val);
+  }
+  const o = applyTools(base, reg, { length: 3 });
+  const dy = regions.anchors.tip[1] - regions.anchors.radix[1], dz = regions.anchors.tip[2] - regions.anchors.radix[2], nn = Math.hypot(dy, dz);
+  check('Yumuşatılmış uzunluk 3 → uç, kök→uç doğrultusunda', mm(((P(o, 'tip')[1] - P(base, 'tip')[1]) * dy + (P(o, 'tip')[2] - P(base, 'tip')[2]) * dz) / nn), 3);
+  const inNose = new Set(regions.regions.nose_all.indices);
+  let moved = 0;
+  const all = applyTools(base, reg, Object.fromEntries(TOOLS.map((t) => [t.id, t.max])));
+  for (let i = 0; i < all.length; i++) if (!inNose.has(Math.floor(i / 3)) && all[i] !== base[i]) moved++;
+  if (moved) failed++;
+  console.log(`${moved ? '✗' : '✓'} Yumuşatılmış bölgeler: burun dışında hareket eden ${moved}`);
+}
+
 // 3) Orijinal dizi değişmemeli
 const copy = base.slice();
 run({ dorsal_hump: -4, tip_rotation: 15 });
@@ -221,4 +241,17 @@ function readGlbPositions(path) {
   const start = binStart + (view.byteOffset ?? 0) + (acc.byteOffset ?? 0);
   const ab = buf.buffer.slice(buf.byteOffset + start, buf.byteOffset + start + acc.count * 12);
   return new Float32Array(ab);
+}
+
+function readGlbIndices(path) {
+  const buf = readFileSync(path);
+  const jsonLen = buf.readUInt32LE(12);
+  const gltf = JSON.parse(buf.subarray(20, 20 + jsonLen).toString('utf8'));
+  const ii = gltf.meshes[0].primitives[0].indices;
+  if (ii === undefined) return null;
+  const acc = gltf.accessors[ii];
+  const view = gltf.bufferViews[acc.bufferView];
+  const start = 20 + jsonLen + 8 + (view.byteOffset ?? 0) + (acc.byteOffset ?? 0);
+  const T = { 5121: Uint8Array, 5123: Uint16Array, 5125: Uint32Array }[acc.componentType];
+  return new T(buf.buffer.slice(buf.byteOffset + start, buf.byteOffset + start + acc.count * T.BYTES_PER_ELEMENT));
 }
