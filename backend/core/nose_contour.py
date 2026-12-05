@@ -235,6 +235,7 @@ W_SIL_LAP = 300.0
 W_SIL_MAG = 1.0
 MAX_TIP_MM = 11.0      # güvenlik freni: burun ucu bundan fazla oynarsa şüpheli (test: normal ~7, karışık arka plan ~14)
 MAX_MOVE_MM = 35.0     # güvenlik freni: herhangi bir köşe bundan fazla oynarsa kesin bozulma
+ON_OUTLINE_PX = 5.0   # kontur köşesi dış çizgiye bu kadar yakınsa siluet sayılır (REF_SPAN_PX ölçeğinde)
 NO_GAIN_RATIO = 0.9    # güvenlik freni: siluet hatası en az %10 azalmalı
 
 
@@ -265,13 +266,17 @@ def _sample(img, uv):
     return out
 
 
-def _silhouette_targets(v, head_faces, faces, pairs, region_mask, Rt, f, w, h, gx, gy, strength_min, px=1.0):
+def _silhouette_targets(v, head_faces, faces, pairs, region_mask, Rt, f, w, h, gx, gy, strength_min, px=1.0,
+                        search=SEARCH_PX):
     """Bu görünümde bölgedeki siluet köşeleri, 2D dış normalleri ve fotoğraftaki kenar hedefleri."""
     import cv2
 
     uv, pc = _project_np(v, Rt, f, w, h)
     mask = np.zeros((int(h), int(w)), np.uint8)
     cv2.fillPoly(mask, [np.round(uv[t]).astype(np.int32) for t in head_faces], 1)
+    # Yalnız dış çizgi: göz boşlukları (göz küreleri ayrı parça) içte delik bırakmasın
+    cs, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    mask = cv2.drawContours(np.zeros_like(mask), cs, -1, 1, -1)
     E, F1, F2 = pairs
     tri = pc[faces]
     n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
@@ -282,7 +287,7 @@ def _silhouette_targets(v, head_faces, faces, pairs, region_mask, Rt, f, w, h, g
         return None
     boundary = mask - cv2.erode(mask, np.ones((3, 3), np.uint8))
     dt = cv2.distanceTransform((1 - boundary).astype(np.uint8), cv2.DIST_L2, 3)
-    cv_ = cv_[_sample(dt, uv[cv_]) < 2.5]
+    cv_ = cv_[_sample(dt, uv[cv_]) < max(2.5, ON_OUTLINE_PX * px)]   # üçgen ağında kontur köşeleri dış çizginin birkaç px içinde kalabilir
     if len(cv_) == 0:
         return None
     sm = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), 4)
@@ -290,7 +295,7 @@ def _silhouette_targets(v, head_faces, faces, pairs, region_mask, Rt, f, w, h, g
     nrm = -np.stack([_sample(mx, uv[cv_]), _sample(my, uv[cv_])], -1)    # dışarı
     nrm /= np.linalg.norm(nrm, axis=1, keepdims=True) + 1e-9
     # Arama mesafesi yüzün fotoğraftaki boyutuyla ölçeklenir (düşük çözünürlükte aynı mm)
-    s = np.arange(round(SEARCH_PX[0] * px), round(SEARCH_PX[1] * px) + 1, dtype=np.float32)
+    s = np.arange(round(search[0] * px), round(search[1] * px) + 1, dtype=np.float32)
     pts = uv[cv_, None, :] + s[None, :, None] * nrm[:, None, :]
     g = np.abs(_sample(gx, pts) * nrm[:, None, 0] + _sample(gy, pts) * nrm[:, None, 1])
     g = g * (1.0 - 0.3 * np.abs(s) / max(abs(s[0]), s[-1]))[None]   # yakına hafif öncelik
@@ -298,6 +303,61 @@ def _silhouette_targets(v, head_faces, faces, pairs, region_mask, Rt, f, w, h, g
     ok = g[np.arange(len(cv_)), best] > strength_min
     tgt = uv[cv_] + s[best][:, None] * nrm
     return cv_[ok], nrm[ok].astype(np.float32), tgt[ok].astype(np.float32)
+
+
+def edge_targets(v, head_faces, faces, pairs, region, c, search=SEARCH_PX, step_px=6.0):
+    """Siluet KENARLARI boyunca sık örnekler (köşe değil: üçgen ağında dış çizgiye az köşe düşer).
+
+    c: {"Rt", "f", "w", "h", "px", "gx", "gy", "smin"}. Maske dış çizgiden doldurulur (fillPoly üst üste
+    binen üçgenleri birbirinden siler → delikli maske, iç çizgiler kenar sanılır).
+
+    Dönüş: (ia, ib, t, nrm, tgt) → nokta = v[ia]·(1−t) + v[ib]·t; nrm dış 2D normal; tgt fotoğraftaki kenar.
+    """
+    import cv2
+
+    Rt, f, w, h, px = c["Rt"], c["f"], c["w"], c["h"], c["px"]
+    uv, pc = _project_np(v, Rt, f, w, h)
+    mask = np.zeros((int(h), int(w)), np.uint8)
+    cv2.fillPoly(mask, list(np.round(uv[head_faces]).astype(np.int32)), 1)
+    cs, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    mask = cv2.drawContours(np.zeros_like(mask), cs, -1, 1, -1)
+    E, F1, F2 = pairs
+    tri = pc[faces]
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    facing = (n * -tri.mean(1)).sum(1) > 0
+    ce = E[(facing[F1] != facing[F2]) & region[E[:, 0]] & region[E[:, 1]]]
+    if len(ce) == 0:
+        return None
+    L = np.linalg.norm(uv[ce[:, 0]] - uv[ce[:, 1]], axis=1)
+    k = np.maximum(1, np.ceil(L / step_px).astype(int))
+    ia, ib = np.repeat(ce[:, 0], k), np.repeat(ce[:, 1], k)
+    t = np.concatenate([(np.arange(m) + 0.5) / m for m in k]).astype(np.float32)
+    p = uv[ia] * (1 - t[:, None]) + uv[ib] * t[:, None]
+    boundary = mask - cv2.erode(mask, np.ones((3, 3), np.uint8))
+    dt = cv2.distanceTransform((1 - boundary).astype(np.uint8), cv2.DIST_L2, 3)
+    on = _sample(dt, p) < max(2.5, ON_OUTLINE_PX * px)
+    ia, ib, t, p = ia[on], ib[on], t[on], p[on]
+    if len(p) == 0:
+        return None
+    sm = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), 4)
+    mx, my = cv2.Sobel(sm, cv2.CV_32F, 1, 0), cv2.Sobel(sm, cv2.CV_32F, 0, 1)
+    nrm = -np.stack([_sample(mx, p), _sample(my, p)], -1)
+    nrm /= np.linalg.norm(nrm, axis=1, keepdims=True) + 1e-9
+    s = np.arange(round(search[0] * px), round(search[1] * px) + 1, dtype=np.float32)
+    q = p[:, None, :] + s[None, :, None] * nrm[:, None, :]
+    g = np.abs(_sample(c["gx"], q) * nrm[:, None, 0] + _sample(c["gy"], q) * nrm[:, None, 1])
+    g = g * (1.0 - 0.3 * np.abs(s) / max(abs(s[0]), s[-1]))[None]
+    best = g.argmax(1)
+    ok = g[np.arange(len(p)), best] > c["smin"]
+    tgt = p + s[best][:, None] * nrm
+    return (ia[ok], ib[ok], t[ok], nrm[ok].astype(np.float32), tgt[ok].astype(np.float32))
+
+
+def _edge_err(v, r, c):
+    """edge_targets hedeflerine ortalama normal yönlü uzaklık (px)."""
+    ia, ib, t, nrm, tgt = r
+    uv, _ = _project_np(v[ia] * (1 - t[:, None]) + v[ib] * t[:, None], c["Rt"], c["f"], c["w"], c["h"])
+    return float(np.abs(((tgt - uv) * nrm).sum(1)).mean())
 
 
 def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | None = None,
@@ -372,22 +432,21 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
             vcur = V.index_add(0, reg_t, D).cpu().numpy()
         tg = {}
         for a, c in cams.items():
-            r = _silhouette_targets(vcur, head_faces, faces, pairs, region_mask, c["Rt"], c["f"], c["w"], c["h"],
-                                    c["gx"], c["gy"], c["smin"], c["px"])
+            r = edge_targets(vcur, head_faces, faces, pairs, region_mask, c)
             if r is not None and len(r[0]):
                 tg[a] = tuple(torch.as_tensor(x, device=dev) for x in r)
                 if rnd == 0:
-                    uv0, _ = _project_np(vcur[r[0]], c["Rt"], c["f"], c["w"], c["h"])
-                    diag[f"sil_before_{a}"] = np.float32(np.abs(((r[2] - uv0) * r[1]).sum(1)).mean())
+                    diag[f"sil_before_{a}"] = np.float32(_edge_err(vcur, r, c))
         if not tg:
             break
         for _ in range(ITERS_PER_ROUND):
             opt.zero_grad()
             v = V.index_add(0, reg_t, D)
             loss = 0.0
-            for a, (vi, nrm, tgt) in tg.items():
+            for a, (ia, ib, tt, nrm, tgt) in tg.items():
                 c = cams[a]
-                uv, _ = project(v[vi], c["R"], c["t"], c["f"], c["w"] / 2, c["h"] / 2)
+                uv, _ = project(v[ia] * (1 - tt[:, None]) + v[ib] * tt[:, None], c["R"], c["t"], c["f"],
+                                c["w"] / 2, c["h"] / 2)
                 loss = loss + W_SIL * (((uv - tgt) * nrm).sum(-1) * c["scale"]).pow(2).mean()
             uvf, _ = project(v[reg_t], fc["R"], fc["t"], fc["f"], fc["w"] / 2, fc["h"] / 2)
             loss = loss + W_FRONT * ((uvf - uv_front0) * fc["scale"]).pow(2).sum(-1).mean()
@@ -400,11 +459,9 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
     with torch.no_grad():
         out = V.index_add(0, reg_t, D).cpu().numpy()
     for a, c in cams.items():
-        r = _silhouette_targets(out, head_faces, faces, pairs, region_mask, c["Rt"], c["f"], c["w"], c["h"],
-                                c["gx"], c["gy"], c["smin"], c["px"])
+        r = edge_targets(out, head_faces, faces, pairs, region_mask, c)
         if r is not None and len(r[0]):
-            uv1, _ = _project_np(out[r[0]], c["Rt"], c["f"], c["w"], c["h"])
-            diag[f"sil_after_{a}"] = np.float32(np.abs(((r[2] - uv1) * r[1]).sum(1)).mean())
+            diag[f"sil_after_{a}"] = np.float32(_edge_err(out, r, c))
     disp = np.linalg.norm(out - verts, axis=1) * 1000
 
     # Güvenlik freni: sonuç şüpheliyse burnu oynatma, oturtma çıktısını aynen döndür.

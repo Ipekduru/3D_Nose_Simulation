@@ -16,11 +16,11 @@ import numpy as np
 import torch
 
 from app import config
-from core import fit, landmarks, nose_contour, regions
+from core import face_contour, fit, landmarks, nose_contour, regions
 from core.flame.model import Flame
 
 OUT = config.OUTPUTS / "robust_test"
-BRAKE = {0: "-", 1: "sayısal", 2: "aşırı oynama", 3: "kazanç yok"}
+BRAKE = {0: "-", 1: "sayısal", 2: "aşırı oynama", 3: "kazanç yok"}   # yüz adımında 2 = landmark hatası arttı
 
 
 def _read(p):
@@ -103,7 +103,16 @@ def main(args):
                 torch.cuda.synchronize()
             t2 = time.perf_counter()
             row["fit_px"] = " ".join(f"{float(res[f'err_{k}']):.1f}" for k in found)
-            nr = nose_contour.refine(res["verts"], res, lms, inputs, faces=flame.faces, device=config.DEVICE)
+            fr = face_contour.refine(res, lms, inputs, flame)
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            t25 = time.perf_counter()
+            fb = [float(fr[k]) for k in fr if k.startswith("face_sil_before_")]
+            fa = [float(fr[k]) for k in fr if k.startswith("face_sil_after_")]
+            row["yüz_fren"] = BRAKE[int(fr["face_brake"])] if "face_brake" in fr else "-"
+            row["yüz_px"] = f"{np.mean(fb):.0f}→{np.mean(fa):.0f}" if fb and fa else "-"
+            row["boyun_°"] = f"{float(fr.get('neck_deg', 0)):+.0f}"
+            nr = nose_contour.refine(fr["verts"], res, lms, inputs, faces=flame.faces, device=config.DEVICE)
             t3 = time.perf_counter()
             reg = regions.build(nr["verts"])
             row["fren"] = BRAKE[int(nr.get("nose_brake", 0))] if "nose_brake" in nr else "atlandı (çapraz yok)"
@@ -111,7 +120,7 @@ def main(args):
             sa = [float(nr[k]) for k in nr if k.startswith("sil_after_")]
             row["uç_mm"] = f"{float(nr['nose_tip_mm']):.1f}" if "nose_tip_mm" in nr else "-"
             row["siluet_px"] = f"{np.mean(sb):.0f}→{np.mean(sa):.0f}" if sb and sa else "-"
-            row["süre_s"] = f"{t1 - t0:.1f}+{t2 - t1:.1f}+{t3 - t2:.1f}"
+            row["süre_s"] = f"{t1 - t0:.1f}+{t2 - t1:.1f}+{t25 - t2:.1f}+{t3 - t25:.1f}"
             row["sonuç"] = "OK" if reg["anchors"] else "bölge yok"
             with open(d / "head.obj", "w") as fh:
                 fh.writelines(f"v {x:.6f} {y:.6f} {z:.6f}\n" for x, y, z in nr["verts"])

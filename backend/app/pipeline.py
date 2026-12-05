@@ -2,7 +2,8 @@
 
 Yedek zinciri (Kişi 1 her durumda bir model alır):
   nose_vggt çökerse  → nose_contour çıktısı
-  nose_contour çökerse → fit çıktısı
+  nose_contour çökerse → face_contour çıktısı
+  face_contour çökerse → fit çıktısı
   çok görünümlü doku çökerse → yalnız ön fotoğraftan doku
   FLAME dosyası yoksa → placeholder (yalnız geliştirme için)
 check / landmarks / fit çökerse model üretilemez → hata yükselir.
@@ -17,7 +18,7 @@ from pathlib import Path
 
 from app import cache, config
 
-STEPS = ["check", "landmarks", "fit", "nose_contour", "nose_vggt", "texture", "regions", "export"]
+STEPS = ["check", "landmarks", "fit", "face_contour", "nose_contour", "nose_vggt", "texture", "regions", "export"]
 
 
 class PhotoError(Exception):
@@ -103,7 +104,7 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
         res.mode = "safe"
         traceback.print_exc()
 
-    from core import export, fit, landmarks, nose_contour, nose_vggt, photo_check, regions, texture
+    from core import export, face_contour, fit, landmarks, nose_contour, nose_vggt, photo_check, regions, texture
 
     flame = _MODELS.get("flame")
 
@@ -117,6 +118,12 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
     # 2) Temel kafa (çökerse model yok)
     fitted = step("fit", fit.fit_multiview, lms, flame)
     verts = fitted["verts"]
+
+    # 2b) Yüz çevresi (çene/yanak hattı fotoğraftaki kenara)
+    try:
+        verts = step("face_contour", face_contour.refine, fitted, lms, inputs, flame)["verts"]
+    except Exception as e:  # noqa: BLE001
+        fallback("face_contour", e)
 
     # 3a) Burun konturu
     try:

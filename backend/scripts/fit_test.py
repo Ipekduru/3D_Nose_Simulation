@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from app import config
-from core import fit, landmarks, nose_contour
+from core import face_contour, fit, landmarks, nose_contour
 from core.flame.model import Flame
 from core.flame import embedding
 
@@ -77,9 +77,21 @@ def main(args):
         for x, y in proj(l3):
             cv2.circle(img, (int(x), int(y)), r, (0, 0, 255), -1)
         cv2.imwrite(str(OUT / f"{ad}_overlay.jpg"), img)
+    # Yüz çevresi (çene/yanak hattı)
+    t35 = time.perf_counter()
+    fr = face_contour.refine(res, lms, inputs, flame)
+    print(f"\nyüz: {time.perf_counter() - t35:.1f}s | fren {int(fr.get('face_brake', -1))} | landmark "
+          f"{float(fr.get('face_lmk_before', np.nan)):.1f} → {float(fr.get('face_lmk_after', np.nan)):.1f} px | boyun açısı "
+          f"{float(fr.get('neck_deg', 0)):+.1f}° " + " ".join(f"{k[9:]}:{float(x):+.1f}" for k, x in fr.items() if k.startswith('neck_deg_')))
+    for ad in inputs:
+        if f"face_sil_before_{ad}" in fr:
+            print(f"  {ad:<8} yüz çevresi kenara uzaklık {float(fr[f'face_sil_before_{ad}']):.1f} px → "
+                  f"{float(fr.get(f'face_sil_after_{ad}', np.nan)):.1f} px")
+    write_obj(OUT / "head_face.obj", fr["verts"], flame.faces)
+
     # Burun iyileştirme
     t4 = time.perf_counter()
-    nr = nose_contour.refine(v, res, lms, inputs, faces=flame.faces, device=config.DEVICE)
+    nr = nose_contour.refine(fr["verts"], res, lms, inputs, faces=flame.faces, device=config.DEVICE)
     print(f"\nburun: {time.perf_counter() - t4:.1f}s | bölge {len(nr['nose_region'])} köşe | "
           f"en çok {float(nr['nose_max_mm']):.1f} mm, ort. {float(nr['nose_mean_mm']):.1f} mm oynadı")
     write_obj(OUT / "head_nose.obj", nr["verts"], flame.faces)
