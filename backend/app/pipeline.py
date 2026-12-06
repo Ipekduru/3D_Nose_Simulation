@@ -115,6 +115,10 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
         raise PhotoError(chk)
     res.warnings += [m for p in chk["photos"].values() for m in p.get("messages", []) if p.get("ok")]
     lms = step("landmarks", landmarks.detect_all, inputs, _MODELS.get("landmarker"))
+    # ±90° profiller yalnız burna katkı verir: MediaPipe tam profilde de bazen yüz "bulur" ama açıyı ~40° sanır;
+    # o noktalar yüz şekline, odağa ve dokuya karışınca yüz genişliyor, şakağa kulak dokusu basılıyordu.
+    all_lms = lms
+    lms = {k: v for k, v in lms.items() if not k.startswith(tuple(f"{a}_" for a in profile.PROFILE_VIEWS))}
 
     # 1b) Odak uzaklığı: EXIF yoksa (WhatsApp vb.) yüz çevresine en iyi oturan odak seçilir
     try:
@@ -140,7 +144,7 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
     prof = {}
     if any(a in inputs for a in profile.PROFILE_VIEWS):
         try:
-            prof = step("profile", profile.estimate, verts, flame.faces, fitted, inputs, lms)
+            prof = step("profile", profile.estimate, verts, flame.faces, fitted, inputs, lms, all_lms)
             missing = [a for a in profile.PROFILE_VIEWS if a in inputs and f"cam_{a}" not in prof]
             if missing:
                 res.warnings.append(f"Profil fotoğrafı kullanılamadı ({', '.join(missing)}): burun çapraz fotoğraflardan.")

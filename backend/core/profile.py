@@ -38,6 +38,13 @@ FG_DIST_MIN = 16.0      # Lab: arka plandan en az bu kadar farklı piksel kişi 
 OPEN_PX = 7             # maske temizliği (WORK_PX ölçeğinde): bundan ince saç telleri silinir
 SKIN_AB = 18.0          # Lab a,b: tenden en çok bu kadar farklı
 SKIN_L_DOWN = 35.0      # Lab L: tenden en çok bu kadar koyu (gölge payı); saç genelde çok daha koyu
+SKIN_L_DOWN_PROFILE = 60  # profil fotoğrafında parlaklık payı: yüzün gölge yanı ön yanaktan ~40 koyu olabiliyor
+                          # (35'te yalnız boyun ten sayılıp profil çizgisi boyundan çıkıyordu); renk tonu duvar/saçı eler
+NOT_PROFILE_YAW = 25.0
+# Profil kamerasının uzaklığı / aynı yandaki çapraz kameranınki (aynı çekim: ~0,85–1,17 ölçüldü). Dışındaki
+# eşleşme yanlış yere kilitlenmiştir (ör. modelin yüzü boyuna oturmuş: 1,49 → burun büyüyüp sarkıyordu).
+DIST_OK = (0.75, 1.3)
+TIP_TOL_MM = 15.0         # modelin burun ucu ile profil çizgisinin en öndeki noktası arasında izin verilen uzaklık   # MediaPipe sapması bunun altındaysa fotoğraf önden çekilmiştir
 TARGET_NEAR_MM = 4.0    # hedef maske: tene bu kadar yakın kişi pikselleri
 TRIM = 0.75             # en iyi %75 nokta (saç perçemi, sakal gibi aykırılar dışarıda)
 PROFILE_MAX_ERR = 0.02  # kabul: kırpılmış ortalama hata ≤ yüz boyunun %2'si
@@ -135,7 +142,7 @@ def skin_lab(inputs: dict, lms: dict | None):
     return np.median(np.concatenate(patches), 0)
 
 
-def skin_mask(rgb, fg, skin):
+def skin_mask(rgb, fg, skin, l_down=None):
     """Kişi maskesi içinde ten rengindeki pikseller (yüzün önüne sarkan ince saç telleri ten sayılmaz,
     tellerin kestiği yerler kapatma ile birleşir). En büyük parça; yoksa None."""
     import cv2
@@ -145,7 +152,7 @@ def skin_mask(rgb, fg, skin):
     sz = (max(1, round(w * k)), max(1, round(h * k)))
     lab = cv2.cvtColor(cv2.resize(rgb, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2LAB).astype(np.float32)
     f = cv2.resize(fg, sz, interpolation=cv2.INTER_NEAREST).astype(bool)
-    ok = f & (np.linalg.norm(lab[..., 1:] - skin[1:], axis=2) < SKIN_AB) & (lab[..., 0] > skin[0] - SKIN_L_DOWN)
+    ok = f & (np.linalg.norm(lab[..., 1:] - skin[1:], axis=2) < SKIN_AB) & (lab[..., 0] > skin[0] - (l_down or SKIN_L_DOWN))
     m = ok.astype(np.uint8)
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
@@ -238,19 +245,21 @@ def _cost(params, pts3, dt, f, w, h, span, prior=None):
     return float(d.mean()) / span + pen
 
 
-def estimate(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None) -> dict:
+def estimate(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None, all_lms: dict | None = None) -> dict:
     import cv2
     from scipy.optimize import minimize
 
     from core.landmarks import DEFAULT_F35_MM, load_rgb
     from core.nose_contour import _components
 
-    # MediaPipe yüzü bulduysa fotoğraf tam profil değildir (ör. ~30–70°): fit onu zaten normal görünüm olarak
-    # kullanıyor; burada 90° kamera aramak yanlış kamera ve bozuk burun demek.
-    names = [a for a in PROFILE_VIEWS if a in inputs and not (lms and f"{a}_pts" in lms)]
+    # Profil fotoğrafı yüz şekline hiç girmez (pipeline). MediaPipe tam profilde de bazen yüz bulur ama açıyı
+    # ~35–45° sanır; bu yüzden yalnız açıkça önden çekilmiş (|sapma| < NOT_PROFILE_YAW) fotoğraf atlanır.
+    # Yanlış yuvaya konmuş çapraz fotoğrafı kamera aramasının kendi sınamaları (YAW_OK, PROFILE_MAX_ERR) eler.
+    al = all_lms or {}
+    names = [a for a in PROFILE_VIEWS if a in inputs and not (f"{a}_yaw" in al and abs(float(al[f"{a}_yaw"])) < NOT_PROFILE_YAW)]
     for a in PROFILE_VIEWS:
-        if a in inputs and lms and f"{a}_pts" in lms:
-            print(f"[profile] {a}: yüz noktaları bulundu (sapma {float(lms[f'{a}_yaw']):.0f}°), normal görünüm olarak kullanılıyor")
+        if a in inputs and a not in names:
+            print(f"[profile] {a}: önden çekilmiş görünüyor (sapma {float(al[f'{a}_yaw']):.0f}°), profil olarak kullanılmadı")
     if not names:
         return {}
     verts = np.asarray(verts, np.float64)
@@ -269,8 +278,13 @@ def estimate(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None) 
         f = (f35 or DEFAULT_F35_MM) / 36.0 * max(h, w)
         mask = foreground_mask(rgb)
         if mask is None:
-            print(f"[profile] {a}: arka plan düz değil, profil kullanılmadı")
-            continue
+            # Arka plan düz değil (koridor vb.): ön plan yerine yalnız ten rengi; yanlış eşleşmeyi aşağıdaki
+            # sınamalar (profil hatası, sapma aralığı) eler
+            if skin is None:
+                print(f"[profile] {a}: arka plan düz değil ve ten rengi yok, profil kullanılmadı")
+                continue
+            print(f"[profile] {a}: arka plan düz değil, yalnız ten rengiyle deneniyor")
+            mask = np.ones((h, w), np.uint8)
         # Başlangıç uzaklığı/eğimi: aynı taraftaki çapraz kamera (yoksa herhangi biri)
         side45 = a.replace("90", "45")
         ref = f"cam_{side45}" if f"cam_{side45}" in fitted else next((k for k in fitted if k.startswith("cam_")), None)
@@ -284,7 +298,7 @@ def estimate(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None) 
         else:
             pitch0 = roll0 = 0.0
             d0 = 0.6
-        smask = skin_mask(rgb, mask, skin) if skin is not None else None
+        smask = skin_mask(rgb, mask, skin, SKIN_L_DOWN_PROFILE) if skin is not None else None
         best = None
         for direction in (-1, +1):
             curve = _profile_curve(smask if smask is not None else mask, direction)
@@ -303,7 +317,7 @@ def estimate(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None) 
             tips = list(_tip_rows(curve, direction, 0.02 * px_per_m))
             tips += [curve[np.argmin(np.abs(ys - vy))] for vy in np.linspace(np.percentile(ys, 5), np.percentile(ys, 75), 30)]
             cands = []
-            for dk in (0.7, 0.85, 1.0, 1.2, 1.45):
+            for dk in (0.8, 0.9, 1.0, 1.1, 1.2):
                 dz = d0 * dk
                 for row in tips:
                     vy = row[1]
@@ -336,6 +350,15 @@ def estimate(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None) 
                 if _DEBUG:
                     print(f"  [profile] {a} yön {direction:+d} başlangıç {c0:.4f} → %{err * 100:.2f}, sapma {math.degrees(p[0]):.0f}°")
                 if not YAW_OK[0] <= abs(math.degrees(p[0])) <= YAW_OK[1]:
+                    continue
+                if ref is not None and not DIST_OK[0] <= dz_fin / d0 <= DIST_OK[1]:
+                    continue                                  # baş boyutu çaprazla tutarsız: yüz boyna/çeneye oturmuş
+                # Profilde burun ucu ten çizgisinin en öne çıkan noktasıdır; modelin burun ucu oraya düşmüyorsa
+                # yüz boyna/çeneye kilitlenmiştir (aynı uzaklıkta, yalnız aşağı kaymış eşleşme)
+                tc = _rot(*p[:3]) @ tip + p[3:6]
+                tuv = np.array([w / 2 + f * tc[0] / -tc[2], h / 2 - f * tc[1] / -tc[2]])
+                ext = curve[np.argmin(curve[:, 0])] if direction < 0 else curve[np.argmax(curve[:, 0])]
+                if np.linalg.norm(tuv - ext) > TIP_TOL_MM / 1000 * f / max(dz_fin, 0.05):
                     continue
                 expected = direction == (-1 if EXPECTED_YAW[a] < 0 else 1)
                 score = err if expected else err / SWAP_GAIN          # yüklenen alanın yönü öncelikli
