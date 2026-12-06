@@ -13,7 +13,6 @@
       <nav id="steps" aria-label="Adımlar">
         <button type="button" data-step="1" aria-current="step"><span>1</span>Fotoğraflar</button>
         <button type="button" data-step="2" disabled><span>2</span>Düzenle</button>
-        <button type="button" data-step="3" disabled><span>3</span>Dışa aktar</button>
       </nav>
       <p id="status" role="status" aria-live="polite">Henüz fotoğraf yüklenmedi</p>
       <span id="timer" aria-hidden="true"></span>
@@ -41,7 +40,7 @@
         </div>
       </section>
 
-      <!-- 2) Düzenle + 3) Dışa aktar -->
+      <!-- 2) Düzenle (dışa aktarma düğmeleri panelin altında) -->
       <section id="screen-editor" class="screen" aria-label="Düzenleme" hidden>
         <div class="stage card">
           <div id="viewer" aria-label="3B model: solda öncesi, sağda sonrası"></div>
@@ -70,9 +69,14 @@
             </div>
           </div>
 
-          <div class="seg seg-tabs" id="tool-tabs" role="tablist" aria-label="Araç grubu"></div>
-          <div class="tool-grid" id="tools-temel" role="tabpanel" aria-labelledby="tab-temel"></div>
-          <div class="tool-grid" id="tools-ek" role="tabpanel" aria-labelledby="tab-ek" hidden></div>
+          <section class="tool-group" aria-labelledby="grp-temel">
+            <h3 class="group-title" id="grp-temel">Temel araçlar <span class="count" data-count="temel"></span></h3>
+            <div class="tool-grid" id="tools-temel"></div>
+          </section>
+          <section class="tool-group" aria-labelledby="grp-ek">
+            <h3 class="group-title" id="grp-ek">Ek araçlar <span class="count" data-count="ek"></span></h3>
+            <div class="tool-grid" id="tools-ek"></div>
+          </section>
 
           <div class="summary" id="summary" aria-live="polite"></div>
 

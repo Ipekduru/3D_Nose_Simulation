@@ -127,8 +127,6 @@ main { flex: 1; min-height: 0; }
 .status.pending { font-weight: 400; background: var(--bg); color: var(--text-2); }
 .slot-actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s3); }
 .slot-actions button { flex: 1; min-height: 36px; padding: 0 var(--s3); font-size: var(--fs-sm); }
-.slot-actions select { flex: 1 1 100%; min-width: 0; min-height: 36px; padding: 0 var(--s2); font: inherit; font-size: var(--fs-sm);
-  color: var(--text); background: var(--surface); border: 1px solid var(--border-control); border-radius: var(--radius); }
 /* Alt çubuk: çekim önerileri + oluştur */
 .submit-bar { display: flex; align-items: center; gap: var(--s5); margin-top: var(--s5); padding: var(--s4) var(--s5);
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
@@ -214,12 +212,14 @@ details[open] > summary::before { transform: rotate(45deg); }
 .panel { display: flex; flex-direction: column; gap: var(--s4); padding: var(--s5); overflow-y: auto; }
 .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s3); }
 .view-controls { display: flex; flex-wrap: wrap; gap: var(--s2); }
-.seg-tabs { display: grid; grid-template-columns: 1fr 1fr; width: 100%; border-radius: var(--radius); }
-.seg-tabs button { border-radius: 8px; min-height: 44px; font-size: var(--fs-md); white-space: nowrap; }
+.tool-group { display: flex; flex-direction: column; gap: var(--s3); }
+.tool-group + .tool-group { padding-top: var(--s4); border-top: 1px solid var(--border); }
+.group-title { display: flex; align-items: center; gap: var(--s2); margin: 0; padding: var(--s2) var(--s3);
+  font-size: var(--fs-lg); font-weight: 700; letter-spacing: -0.01em; color: var(--primary-strong);
+  background: var(--primary-soft); border-left: 4px solid var(--primary); border-radius: 8px; }
+.group-title .count { margin-left: auto; background: var(--surface); }
 .count { font-family: var(--mono); font-size: 11px; padding: 1px var(--s2); border-radius: var(--pill); background: rgba(0,0,0,0.06); }
-[aria-selected="true"] .count { background: rgba(255,255,255,0.55); }
 .count.on { background: var(--primary-soft); color: var(--primary-strong); }
-[aria-selected="true"] .count.on { background: #fff; color: var(--primary-strong); }
 
 .tool-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s4) var(--s5); }
 .tool { min-width: 0; }

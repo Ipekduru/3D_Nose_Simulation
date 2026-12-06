@@ -1,6 +1,6 @@
 // Yükleme ekranı (F1, F2; rapor 7.1 ve 7.4). Sahibi: C.
 // - Fotoğraflar toplu seçilir (ya da sürüklenir); arka uç (/api/classify) her birinin açısını tahmin edip boş
-//   açılara yerleştirir. Yanlış yerleşeni kullanıcı kartlar arasında sürükleyerek ya da açılır menüden değiştirir.
+//   açılara yerleştirir. Yanlış yerleşeni kullanıcı kartlar arasında sürükleyerek değiştirir.
 // - Her kart tek tek de doldurulabilir (Değiştir / kartın üstüne bırakma).
 // - Tarayıcıda hızlı kontrol (tür, boyut, video süresi) + arka uçta /api/check (yüz, bulanıklık, poz)
 // - Uyarılar teknik olmayan Türkçe; eksik zorunlu fotoğraf varsa düğme kapalı
@@ -92,8 +92,6 @@ export function createUpload(container, onSubmit) {
       <div class="slot-actions" hidden>
         <button type="button" class="change">Değiştir</button>
         <button type="button" class="remove">Kaldır</button>
-        ${s.video ? '' : `<select aria-label="${s.title} fotoğrafının açısı">${PHOTO_SLOTS.map((o) =>
-          `<option value="${o.name}"${o.name === s.name ? ' selected' : ''}>${o.title}${o.deg ? ` (${o.deg})` : ''}</option>`).join('')}</select>`}
       </div>`;
     container.querySelector('.photo-slots').appendChild(el);
     s.el = el;
@@ -103,11 +101,6 @@ export function createUpload(container, onSubmit) {
     input.addEventListener('change', () => input.files[0] && setFile(s.name, input.files[0]));
     el.querySelector('.change').addEventListener('click', () => !busy && input.click());
     el.querySelector('.remove').addEventListener('click', () => !busy && setFile(s.name, null));
-    el.querySelector('select')?.addEventListener('change', (e) => {
-      const to = e.target.value;
-      e.target.value = s.name;
-      if (!busy) swap(s.name, to);
-    });
     drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
 
     // Sürükle-bırak: kartın fotoğrafı başka karta → yer değişir; dosya(lar) karta → o açıya (çoksa toplu)
@@ -145,7 +138,8 @@ export function createUpload(container, onSubmit) {
 
   function hasFiles(e) { return e.dataTransfer?.types?.includes('Files'); }
 
-  // Toplu ekleme: video → video alanı; fotoğraflar arka uçta açıları tahmin edilip boş açılara konur.
+  // Toplu ekleme: video → video alanı; fotoğraflar arka uçta açıları tahmin edilip açılara konur.
+  // Yeni toplu seçim eskisinin yerine geçer: önceki fotoğraflar kaldırılır (tek tek kaldırmak gerekmesin).
   async function addFiles(list) {
     if (!list.length || busy) return;
     const videos = list.filter((f) => f.type.startsWith('video/'));
@@ -153,6 +147,9 @@ export function createUpload(container, onSubmit) {
     if (videos.length) await setFile('video', videos[0], false);
     const bad = photos.filter((f) => isHeic(f) || !f.type.startsWith('image/'));
     photos = photos.filter((f) => !bad.includes(f));
+    if (photos.length) {
+      for (const s of PHOTO_SLOTS) if (files[s.name]) await setFile(s.name, null, false);
+    }
     const free = PHOTO_SLOTS.map((s) => s.name).filter((n) => !files[n]);
     const msgs = [];
     if (bad.length) msgs.push(`${bad.length} dosya açılamadı (HEIC ya da fotoğraf değil); JPG olarak seçin.`);
@@ -167,7 +164,7 @@ export function createUpload(container, onSubmit) {
       }
       placing = false;
       const left = photos.filter((_, i) => !views[i]).length;
-      if (left) msgs.push(`${left} fotoğraf yerleştirilemedi: tüm açılar dolu. Önce bir fotoğrafı kaldırın.`);
+      if (left) msgs.push(`${left} fotoğraf yerleştirilemedi: en çok 7 fotoğraf (her açıya bir) kullanılır.`);
       await Promise.all(photos.map((f, i) => views[i] && setFile(views[i], f, false)));
     }
     notice = msgs.join(' ');
@@ -319,7 +316,7 @@ export function createUpload(container, onSubmit) {
     container.querySelector('.bulk-title').textContent = placing ? 'Açılar belirleniyor…'
       : n ? `${n} fotoğraf yüklendi${hasVideo ? ' + video' : ''}` : 'Fotoğrafları yükleyin';
     container.querySelector('.bulk-sub').textContent = notice || (n
-      ? 'Fotoğrafları kartlar arasında sürükleyerek ya da açılır menüden açısını değiştirebilirsiniz.'
+      ? 'Yanlış yerleşen fotoğrafı başka bir karta sürükleyerek yer değiştirebilirsiniz.'
       : 'Hepsini birden seçin ya da buraya bırakın; açılara biz yerleştiririz. Yanlış olanı sonra düzeltebilirsiniz.');
     bulk.classList.toggle('has-notice', !!notice);
     const missing = SLOTS.filter((s) => s.required && !files[s.name]).map((s) => s.title);

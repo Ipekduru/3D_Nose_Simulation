@@ -1,5 +1,5 @@
 // Ekranları birbirine bağlar. Sahibi: C.
-// Akış: 1) Fotoğraflar ekranı → model oluşunca 2) Düzenle ekranı (öncesi | sonrası + araç paneli) → 3) Dışa aktar.
+// Akış: 1) Fotoğraflar ekranı → model oluşunca 2) Düzenle ekranı (öncesi | sonrası + araç paneli) (dışa aktarma panelin altında).
 import { reconstruct, getJSON } from './api.js';
 import { createUpload } from './upload/upload.js';
 import { createViewer, VIEWS, DIFF_MAX_MM, DIFF_STOPS } from './viewer/viewer.js';
@@ -37,7 +37,7 @@ $('steps').addEventListener('click', (e) => {
   if (!b || b.disabled) return;
   const n = Number(b.dataset.step);
   if (n === 1) showScreen('upload');
-  else { showScreen('editor'); setStep(n); if (n === 3) $('export').querySelector('button')?.focus(); }
+  else { showScreen('editor'); setStep(n); }
 });
 
 // ---------- Fotoğraflar ----------
@@ -183,7 +183,7 @@ function goView(kindOrId, side = viewSide) {
   }
 }
 
-// ---------- Araçlar: Temel / Ek sekmeleri, iki sütunlu kartlar ----------
+// ---------- Araçlar: Temel, hemen altında Ek (tek kayan panel), iki sütunlu kartlar ----------
 const decimals = (t) => (t.step < 1 ? 1 : 0);
 function fmtVal(v, t) {
   const s = Math.abs(v).toFixed(decimals(t)).replace('.', ',');
@@ -194,24 +194,7 @@ function fmtVal(v, t) {
 const pct = (v, t) => ((v - t.min) / (t.max - t.min)) * 100;
 
 const GROUPS = [['temel', 'Temel araçlar'], ['ek', 'Ek araçlar']];
-$('tool-tabs').innerHTML = GROUPS.map(([g, l]) => `
-  <button type="button" role="tab" id="tab-${g}" aria-controls="tools-${g}" aria-selected="${g === 'temel'}">
-    ${l} <span class="count" data-count="${g}">${TOOLS.filter((t) => t.level === g).length}</span>
-  </button>`).join('');
-$('tool-tabs').addEventListener('click', (e) => { const b = e.target.closest('[role=tab]'); if (b) setTab(b.id.slice(4)); });
-$('tool-tabs').addEventListener('keydown', (e) => {
-  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-  const next = $('tab-temel').getAttribute('aria-selected') === 'true' ? 'ek' : 'temel';
-  setTab(next); $(`tab-${next}`).focus();
-});
-function setTab(g) {
-  for (const [k] of GROUPS) {
-    $(`tab-${k}`).setAttribute('aria-selected', String(k === g));
-    $(`tab-${k}`).tabIndex = k === g ? 0 : -1;
-    $(`tools-${k}`).hidden = k !== g;
-  }
-}
-setTab('temel');
+for (const [g] of GROUPS) document.querySelector(`[data-count="${g}"]`).textContent = TOOLS.filter((t) => t.level === g).length;
 
 for (const t of TOOLS) {
   const div = document.createElement('div');
@@ -258,7 +241,7 @@ function paint(t, v) {
   t.el.classList.toggle('changed', v !== 0);
 }
 
-// Değişiklik özeti + sekmelerde değişen araç sayısı
+// Değişiklik özeti + grup başlıklarında değişen araç sayısı
 function renderSummary(values) {
   const changed = TOOLS.filter((t) => values[t.id] !== 0);
   for (const [g] of GROUPS) {
@@ -281,13 +264,12 @@ $('export').innerHTML = `
   <button type="button" id="dl-json">${icon('download')}Değişiklikler</button>
   <button type="button" id="dl-pafta" title="6 görünümün öncesi / sonrası, tek sayfada PNG">${icon('download')}Pafta (PNG)</button>
   <button type="button" id="dl-glb" class="primary-sm">${icon('download')}Model (GLB)</button>`;
-$('dl-glb').addEventListener('click', () => { downloadGLB(state); setStep(3); });
-$('dl-json').addEventListener('click', () => { downloadEditsJSON(state); setStep(3); });
+$('dl-glb').addEventListener('click', () => { downloadGLB(state); });
+$('dl-json').addEventListener('click', () => { downloadEditsJSON(state); });
 $('dl-pafta').addEventListener('click', () => {
   const changes = TOOLS.filter((t) => state.values[t.id] !== 0).map((t) => `${t.label}: ${fmtVal(state.values[t.id], t)}`);
   const labels = Object.fromEntries(Object.entries(VIEWS).map(([k, v]) => [k, v.label]));
   downloadPafta(viewer, state, changes, labels);
-  setStep(3);
 });
 
 onChange((s) => {
