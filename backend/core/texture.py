@@ -76,6 +76,16 @@ def bake_front_only(verts, faces, fitted: dict, inputs: dict, lms: dict | None =
     return _bake(verts, faces, fitted, inputs, views=["front"], lms=None)
 
 
+# Burun deliği (core/nostril.json, scripts/build_nostril.py): delik içi ön fotoğrafta görünmez, ten rengiyle
+# dolunca delikler açık renkli üçgen gibi duruyordu; fotoğraftaki koyu delik ise model burun tabanı biraz
+# yukarıda kaldığında deliğin ALTINA (kolumella/dudak üstü) basılıyordu → iki kat delik / halka.
+NOSTRIL = True
+NOSTRIL_LO, NOSTRIL_HI = 0.4, 0.8   # köşe kapalılığı: LO altında ten, HI üstünde tam delik rengi (arada geçiş)
+NOSTRIL_ZONE_MM = 10.0              # delik çevresi: bu uzaklıktaki deliğin dışı koyu delik gölgesi almaz
+NOSTRIL_DARK_L = 35.0               # Lab L: burun teninden bu kadar koyu örnek = fotoğraftaki delik gölgesi
+NOSTRIL_DEEP = 0.45                 # en derinde delik rengi bu oranda daha da koyulaşır
+NOSE_GREY_CHROMA = 0.7              # burunda doygunluğu ten doygunluğunun bu oranından az örnek (duvar) alınmaz
+
 _EMB = {}
 
 
@@ -98,6 +108,24 @@ def _nose_vertex_weight(n_verts):
     idx = np.asarray(r["indices"], np.int64)
     ok = idx < n_verts
     w[idx[ok]] = np.asarray(r["weights"], np.float64)[ok]
+    return w
+
+
+def _nostril_weights(n_verts):
+    """Köşe başına (delik içi ağırlığı 0–1, delik çevresi bölgesi bool). Dosya yoksa None."""
+    import json
+    from pathlib import Path
+
+    fp = Path(__file__).with_name("nostril.json")
+    if not fp.exists():
+        return None
+    d = json.loads(fp.read_text(encoding="utf-8"))
+    idx = np.asarray(d["indices"], np.int64)
+    occ = np.asarray(d["occlusion"], np.float64)
+    ok = idx < n_verts
+    w = np.zeros(n_verts)
+    t = np.clip((occ[ok] - NOSTRIL_LO) / (NOSTRIL_HI - NOSTRIL_LO), 0, 1)
+    w[idx[ok]] = t * t * (3 - 2 * t)
     return w
 
 
@@ -373,7 +401,10 @@ def _bake(verts, faces, fitted, inputs, views=None, lms=None):
         wv = np.zeros(n)
         wv[idx] = cos[idx] ** WEIGHT_POW
         # Görünürlük kenarında yumuşak geçiş: UV'de kenara uzaklıkla artan rampa
-        m = np.zeros((TEX_SIZE, TEX_SIZE), np.uint8)
+        # UV adası dışı (boşluk) kenar sayılmaz: yoksa UV dikişi (burun sırtı ve kolumella boyunca) görünürlük
+        # kenarı gibi davranıp ön fotoğrafın payını dikişte ~0'a indiriyor, çizgi bırakıyordu
+        m = np.ones((TEX_SIZE, TEX_SIZE), np.uint8)
+        m[ys, xs] = 0
         m[ys[idx], xs[idx]] = 1
         ramp = np.clip(cv2.distanceTransform(m, cv2.DIST_L2, 3) / FEATHER_PX, 0, 1)[ys, xs]
         wts[a] = wv * (0.05 + ramp)
@@ -397,6 +428,52 @@ def _bake(verts, faces, fitted, inputs, views=None, lms=None):
                 c = lab(cols[a][nk])
                 bad = (np.linalg.norm(c[:, 1:] - skin[1:], axis=1) > NECK_AB_DIST) | (c[:, 0] > skin[0] + NECK_L_UP)
                 wts[a][nk[bad]] = 0.0
+
+    # 1c) Burun deliği: delik içi ve çevresi (delik dışına düşen koyu delik gölgesi alınmaz; rengi saklanır)
+    nos = None
+    if NOSTRIL:
+        wv_n = _nostril_weights(len(verts))
+        if wv_n is not None and (wv_n > 0.5).any():
+            from scipy.spatial import cKDTree
+            inside = (wv_n[faces[fid]] * bary).sum(1)
+            dn, _ = cKDTree(verts[wv_n > 0.5]).query(verts)
+            zone_v = (dn < NOSTRIL_ZONE_MM / 1000) & (wv_n < 0.05)
+            zone = (zone_v[faces[fid]].astype(np.float64) * bary).sum(1) > 0.5
+            ref_n = "front" if "front" in names else names[0]
+
+            def lab_(c):
+                return cv2.cvtColor(np.clip(c, 0, 255).astype(np.uint8)[None], cv2.COLOR_RGB2LAB)[0].astype(np.float32)
+
+            skin_t = zone & (wts[ref_n] > 0.05)
+            if skin_t.sum() > 50:
+                skin_L = float(np.median(lab_(cols[ref_n][skin_t])[:, 0]))
+                dark_c = []
+                for a in names:
+                    z = np.where((zone | (inside > 0.2)) & (wts[a] > 0))[0]
+                    if len(z):
+                        dk = lab_(cols[a][z])[:, 0] < skin_L - NOSTRIL_DARK_L
+                        dark_c.append(cols[a][z[dk]])
+                        zz = z[dk & zone[z]]
+                        wts[a][zz] = 0.0                       # deliğin dışındaki koyu leke: komşu tenle dolacak
+                # Burun tabanı/kanat içi: ön fotoğraf neredeyse görmez, çapraz fotoğraf model burnunun fotoğraftaki
+                # burnun biraz dışına düştüğü yerde gölgeli duvar rengi alıyordu (kolumellada açık gri çizgi):
+                # renksiz (duvar gibi) ve koyu olmayan örnek alınmaz
+                skin_lab_ = np.median(lab_(cols[ref_n][skin_t]), 0)
+                skin_ch = float(np.hypot(skin_lab_[1] - 128, skin_lab_[2] - 128))
+                try:
+                    near_nose = ((_nose_vertex_weight(len(verts))[faces[fid]] * bary).sum(1) > 0.05) | zone | (inside > 0)
+                except Exception:  # noqa: BLE001
+                    near_nose = zone | (inside > 0)
+                for a in names:
+                    z = np.where(near_nose & (wts[a] > 0))[0]
+                    if len(z):
+                        lz = lab_(cols[a][z])
+                        grey = (np.hypot(lz[:, 1] - 128, lz[:, 2] - 128) < NOSE_GREY_CHROMA * skin_ch) & (lz[:, 0] > skin_L - NOSTRIL_DARK_L)
+                        wts[a][z[grey]] = 0.0
+                dark_c = np.concatenate(dark_c) if dark_c else np.zeros((0, 3))
+                skin_rgb = np.median(cols[ref_n][skin_t], 0)
+                dark = np.median(dark_c, 0) if len(dark_c) >= 20 else skin_rgb * 0.35
+                nos = (inside, dark)
 
     # 2) Pozlama/renk eşitleme: her fotoğraf, ön fotoğrafla ortak görülen yerlerde ona uydurulur
     ref = "front" if "front" in names else names[0]
@@ -430,6 +507,10 @@ def _bake(verts, faces, fitted, inputs, views=None, lms=None):
     alpha = np.clip(wsum / SEEN_FULL_W, 0, 1)
     fill = _diffuse_fill(len(verts), faces, fid, bary, col, alpha)
     col = col * alpha[:, None] + fill * (1 - alpha[:, None])
+    if nos is not None:                                        # delik içi: fotoğraftaki delik rengi, derine doğru koyu
+        inside, dark = nos
+        target = dark[None] * (1.0 - NOSTRIL_DEEP * inside[:, None])
+        col = col * (1 - inside[:, None]) + target * inside[:, None]
 
     tex = np.zeros((TEX_SIZE, TEX_SIZE, 3), np.uint8)
     tex[ys, xs] = np.clip(col, 0, 255).astype(np.uint8)
