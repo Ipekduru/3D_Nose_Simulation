@@ -286,6 +286,15 @@ W_DORSUM = 5.0         # 3'te başörtülü sette kemerin yarısı (~0,5 mm) eks
 # kamerası birbirine göre 1,5–2 mm kayık oturuyordu (başörtülü: sağ profil sırtı her yerde ~1 mm dışarıda, sol ~1 mm
 # içeride buluyordu) → sabit fark burna değil kameraya yüklensin, görünümler yalnız ŞEKİLDE anlaşsın.
 CAM_SHIFT = True
+# Sırt çizgisi hedefi (Sena, 2026-12-06: başörtülüde kemer hâlâ düz). Profil konturu bütün burun kenarına yayılır ve
+# Cauchy kaybıyla küçük farkı bastırır; burada orta çizgideki sırt köşeleri (uçtan SIRT_Y_MM) tek tek, 3B'de sırt
+# normali boyunca profil silüetine çekilir (her profil görünümünde ayrı terim, payı o profilin içinde).
+SIRT = True
+SIRT_Y_MM = (1.0, 42.0)
+SIRT_X_MM = 1.5          # orta çizgi aralığı
+SIRT_SEARCH_MM = 5.0     # silüet arama (normal boyunca ±)
+SIRT_C_MM = 3.0          # dayanıklı kayıp ölçeği (mm); kemer farkı 0,5–1,5 mm → tam kare bölgede
+LAP_DORSUM = 0.3         # sırt şeridinde (|x| < DORSUM_X_MM) düzgünlük cezası bu kat
 W_CAM_SHIFT = 0.02      # kayma cezası (yüz boyunun %1'i biriminde, kare); 1 birim kayma ~ 1 birim hatanın %2'si
 CAM_SHIFT_MAX_MM = 3.0  # üst sınır (burun ucu derinliğinde); fazlası kamera hatası değil, tutarsız fotoğraf
 DORSUM_LMK_Y_MM = 8.0   # nose_lmk.json'da uçtan bu kadar yukarıdaki noktalar (sırt yan duvarı) yalnız ön görünümde
@@ -520,6 +529,19 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
     region_mask[region] = True
     rmap = -np.ones(len(verts), np.int64)
     rmap[region] = np.arange(len(region))
+    # Sırt orta çizgisi: her 1 mm yükseklikte en öndeki orta çizgi köşesi, aşağıdan yukarı
+    dy_r = (verts[region, 1] - tip[1]) * 1000
+    cand = region[(np.abs(verts[region, 0] - tip[0]) * 1000 < SIRT_X_MM) & (dy_r > SIRT_Y_MM[0]) & (dy_r < SIRT_Y_MM[1])
+                  & ((tip[2] - verts[region, 2]) * 1000 < 30)]
+    mid = {}
+    for vi in cand:
+        b = int((verts[vi, 1] - tip[1]) * 1000)
+        if b not in mid or verts[vi, 2] > verts[mid[b], 2]:
+            mid[b] = vi
+    sirt_vi = np.array([mid[b] for b in sorted(mid)], np.int64)
+    lap_w = np.ones(len(region), np.float32)
+    dors_r = (np.abs(verts[region, 0] - tip[0]) * 1000 < DORSUM_X_MM) & (dy_r > 0) & (dy_r < DORSUM_Y_MM[1])
+    lap_w[dors_r] = LAP_DORSUM
 
     dev = torch.device(device if torch.cuda.is_available() else "cpu")
     V = torch.as_tensor(verts, device=dev)
@@ -534,6 +556,7 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
     nbr_r = torch.as_tensor(rmap[e[:, 1]], device=dev)
     nbr_in = (nbr_r >= 0)[:, None].float()
     nbr_r = nbr_r.clamp(min=0)
+    lap_w_t = torch.as_tensor(lap_w, device=dev)
 
     def _span(ad):
         return float(np.linalg.norm(lms[f"{ad}_pts"].max(0) - lms[f"{ad}_pts"].min(0)))
@@ -577,6 +600,8 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
                            interpolation=cv2.INTER_LINEAR) * 255.0
         else:
             g = cv2.cvtColor(load_rgb(inputs[a])[0], cv2.COLOR_RGB2GRAY).astype(np.float32)
+        if a in prof:
+            c["fg"] = g > 127.5                          # silüet (sırt çizgisi hedefi)
         g = cv2.GaussianBlur(g, (0, 0), max(0.8, 2 * c["px"]))
         c["gx"], c["gy"] = cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)
         mag = np.hypot(c["gx"], c["gy"])
@@ -621,10 +646,49 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
             ia, ib, tt, nrm, tgt, wgt = sil[a]
             uv, _ = project(v[ia] * (1 - tt[:, None]) + v[ib] * tt[:, None], c["R"], c["t"], c["f"], c["w"] / 2, c["h"] / 2)
             out["kontur"] = (wgt * _robust((((uv + sh - tgt) * nrm).sum(-1) * c["scale"]).pow(2))).sum() / wgt.sum()
+        if ("sirt", a) in sil:
+            si, sn, stg = sil[("sirt", a)]
+            unit = diag_m / 100                                      # 1 birim = yüz boyunun %1'i (m)
+            r = ((v[si] - stg) * sn).sum(-1) / unit
+            c_ = SIRT_C_MM / 1000 / unit
+            out["sirt"] = (c_ ** 2 * torch.log1p(r.pow(2) / c_ ** 2)).mean()
         if a == front:
             uvf, _ = project(v[reg_t], fc["R"], fc["t"], fc["f"], fc["w"] / 2, fc["h"] / 2)
             out["sabit"] = W_HOLD * (hold_w * ((uvf - uv_front0) * fc["scale"]).pow(2).sum(-1)).mean()
         return out
+
+    def sirt_targets(vnp, a):
+        """Orta çizgi sırt köşeleri: 3B normal ve silüetteki hedef nokta; None: yeterli hedef yok."""
+        c = cams[a]
+        if not SIRT or a not in prof or len(sirt_vi) < 6:
+            return None
+        P = vnp[sirt_vi].astype(np.float64)
+        tg = np.gradient(P[:, 1:], axis=0)
+        n = np.stack([np.zeros(len(P)), -tg[:, 1], tg[:, 0]], 1)     # yz düzleminde teğete dik
+        n *= np.sign(n[:, 2:3] + 1e-12)                              # öne doğru
+        n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-12
+        ts = np.arange(-SIRT_SEARCH_MM, SIRT_SEARCH_MM + 1e-6, 0.1) / 1000
+        Q = P[:, None] + ts[None, :, None] * n[:, None]
+        uv, _ = _project_np(Q.reshape(-1, 3), c["Rt"], c["f"], c["w"], c["h"])
+        uv = uv + c.get("off", 0.0)
+        H, W = c["fg"].shape
+        ui = np.clip(np.round(uv[:, 0]).astype(int), 0, W - 1)
+        vi_ = np.clip(np.round(uv[:, 1]).astype(int), 0, H - 1)
+        fg = c["fg"][vi_, ui].reshape(len(P), len(ts))
+        keep, off = [], []
+        for k in range(len(P)):
+            tr = np.where(fg[k, :-1] & ~fg[k, 1:])[0]             # içeriden dışarı geçiş
+            if not len(tr):
+                continue
+            j = tr[np.argmin(np.abs(ts[tr]))]
+            keep.append(k)
+            off.append((ts[j] + ts[j + 1]) / 2)
+        if len(keep) < 6:
+            return None
+        keep = np.asarray(keep)
+        tgt = P[keep] + np.asarray(off)[:, None] * n[keep]
+        return (torch.as_tensor(sirt_vi[keep], device=dev), torch.as_tensor(n[keep], device=dev, dtype=torch.float32),
+                torch.as_tensor(tgt, device=dev, dtype=torch.float32))
 
     def targets(vnp):
         scene = o3d.t.geometry.RaycastingScene()
@@ -646,6 +710,9 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
                             & (dy < DORSUM_Y_MM[1]) & ((tip[2] - p3[:, 2]) * 1000 < DORSUM_Z_MM))
                     wgt[dors] = W_DORSUM
                 sil[a] = tuple(torch.as_tensor(x, device=dev) for x in (*r, wgt))
+            st = sirt_targets(vnp, a)
+            if st is not None:
+                sil[("sirt", a)] = st
         return sil
 
     def data_loss(v, sil):
@@ -684,7 +751,7 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
             loss, _ = data_loss(v, sil)
             Dm = D * 1000
             lap = Dm - torch.zeros_like(Dm).index_add_(0, rows, Dm[nbr_r] * nbr_in) / deg_t[:, None]
-            loss = loss + W_JOINT_LAP * lap.pow(2).sum(-1).mean() + W_JOINT_MAG * (falloff * Dm.pow(2).sum(-1)).mean()
+            loss = loss + W_JOINT_LAP * (lap_w_t * lap.pow(2).sum(-1)).mean() + W_JOINT_MAG * (falloff * Dm.pow(2).sum(-1)).mean()
             loss.backward()
             opt.step()
             if opt_s:
