@@ -15,6 +15,10 @@ export const VIEWS = {
   bottom:  { label: 'Alt',         az: 0,   el: -65 },
 };
 const DISTANCE = 0.45; // metre
+// Baş eğimi: FLAME'in dik duruşu kişinin başını tuttuğu açı değil. Kızıl saçlı adamda ön fotoğraf yüze 11,7°
+// yukarıdan bakıyordu; standart görünüm yataydan (alttan) bakınca çene ve yanaklar şişkin görünüyordu.
+// Ön fotoğraf kamerasının eğimi kadar bütün standart görünümler X ekseni etrafında döndürülür.
+const MAX_HEAD_PITCH = 20; // derece; üstü güvenilmez (oturtma hatası) → uygulanmaz
 
 /**
  * Yumuşak köşe normalleri. GLB'de normal yok → GLTFLoader düz gölgeleme açar, her üçgen ayrı bir yüzey
@@ -96,13 +100,28 @@ export function createViewer(container) {
   new ResizeObserver(resize).observe(container);
   resize();
 
+  let headTilt = new THREE.Quaternion();   // standart görünümlerin baş eğimi (setHeadPitch)
+  let lastView = 'front';
+
+  /** Ön fotoğraf kamerasından ({position, target}) baş eğimini alır; null/geçersizse sıfırlar. */
+  function setHeadPitch(frontCam) {
+    headTilt = new THREE.Quaternion();
+    if (frontCam?.position && frontCam?.target) {
+      const f = new THREE.Vector3().fromArray(frontCam.target).sub(new THREE.Vector3().fromArray(frontCam.position)).normalize();
+      const pitch = Math.asin(THREE.MathUtils.clamp(-f.y, -1, 1));   // kamera yukarıdaysa +
+      if (Math.abs(THREE.MathUtils.radToDeg(pitch)) <= MAX_HEAD_PITCH) headTilt.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -pitch);
+    }
+    setView(lastView);
+  }
+
   function setView(id) {
     const v = VIEWS[id];
+    lastView = id;
     const az = THREE.MathUtils.degToRad(v.az);
     const el = THREE.MathUtils.degToRad(v.el);
-    const dir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+    const dir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).applyQuaternion(headTilt);
     camera.position.copy(target).addScaledVector(dir, DISTANCE);
-    camera.up.set(0, 1, 0);
+    camera.up.set(0, 1, 0).applyQuaternion(headTilt);
     controls.target.copy(target);
     controls.update();
   }
@@ -290,5 +309,5 @@ export function createViewer(container) {
     }
   });
 
-  return { renderer, scene, camera, controls, load, setView, getMesh, highlight, setMode, setCurtain, refreshNormals, setPhotoView };
+  return { renderer, scene, camera, controls, load, setView, setHeadPitch, getMesh, highlight, setMode, setCurtain, refreshNormals, setPhotoView };
 }
