@@ -2,11 +2,11 @@
 // Akış: 1) Fotoğraflar ekranı → model oluşunca 2) Düzenle ekranı (öncesi | sonrası + araç paneli) → 3) Dışa aktar.
 import { reconstruct, getJSON } from './api.js';
 import { createUpload } from './upload/upload.js';
-import { createViewer } from './viewer/viewer.js';
+import { createViewer, VIEWS } from './viewer/viewer.js';
 import { TOOLS, applyTools, personalize } from './tools/tools.js';
 import { state, setValue, undo, reset, setJob, onChange } from './state.js';
 import { createCompare } from './compare/compare.js';
-import { downloadEditsJSON, downloadGLB } from './export/export.js';
+import { downloadEditsJSON, downloadGLB, downloadPafta } from './export/export.js';
 import { icon } from './icons.js';
 
 const $ = (id) => document.getElementById(id);
@@ -267,9 +267,16 @@ $('undo').addEventListener('click', undo);
 $('reset').addEventListener('click', reset);
 $('export').innerHTML = `
   <button type="button" id="dl-json">${icon('download')}Değişiklikler</button>
+  <button type="button" id="dl-pafta" title="6 görünümün öncesi / sonrası, tek sayfada PNG">${icon('download')}Pafta (PNG)</button>
   <button type="button" id="dl-glb" class="primary-sm">${icon('download')}Model (GLB)</button>`;
 $('dl-glb').addEventListener('click', () => { downloadGLB(state); setStep(3); });
 $('dl-json').addEventListener('click', () => { downloadEditsJSON(state); setStep(3); });
+$('dl-pafta').addEventListener('click', () => {
+  const changes = TOOLS.filter((t) => state.values[t.id] !== 0).map((t) => `${t.label}: ${fmtVal(state.values[t.id], t)}`);
+  const labels = Object.fromEntries(Object.entries(VIEWS).map(([k, v]) => [k, v.label]));
+  downloadPafta(viewer, state, changes, labels);
+  setStep(3);
+});
 
 onChange((s) => {
   for (const t of TOOLS) {
