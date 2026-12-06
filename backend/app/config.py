@@ -18,7 +18,7 @@ USE_VGGT = os.getenv("USE_VGGT", "0") == "1"  # varsayılan kapalı; yalnız tic
 DEVICE = os.getenv("DEVICE", "cuda")  # torch yoksa / GPU yoksa pipeline "cpu"ya düşer
 
 REQUIRED_PHOTOS = ("front", "right45", "left45")
-OPTIONAL_INPUTS = ("right90", "left90", "video")
+OPTIONAL_INPUTS = ("right90", "left90", "top", "bottom", "video")   # top/bottom: üstten/alttan (yalnız doku)
 
 IRIS_DIAMETER_MM = 11.7      # ölçek referansı (CONTRACT §1)
 TEXTURE_SIZE = 2048          # hız sorunu olursa 1024

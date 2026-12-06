@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -58,15 +58,40 @@ def check(
     left45: UploadFile | None = File(None),
     right90: UploadFile | None = File(None),
     left90: UploadFile | None = File(None),
+    top: UploadFile | None = File(None),
+    bottom: UploadFile | None = File(None),
 ):
     from core import photo_check
 
     job_dir = _new_job_dir()
-    inputs = _save_inputs(job_dir, dict(front=front, right45=right45, left45=left45, right90=right90, left90=left90))
+    inputs = _save_inputs(job_dir, dict(front=front, right45=right45, left45=left45, right90=right90, left90=left90,
+                                        top=top, bottom=bottom))
     try:
         return photo_check.check_all(inputs, pipeline._MODELS.get("landmarker"))
     finally:
         shutil.rmtree(job_dir, ignore_errors=True)  # kontrol için yüklenen fotoğraf saklanmaz
+
+
+@app.post("/api/classify")
+def classify(photos: list[UploadFile] = File(...), free: str = Form("")):
+    """Toplu seçilen fotoğrafların açısını tahmin eder ve boş açılara yerleştirir (core/view_guess.py).
+    free: virgülle boş açı adları (boşsa hepsi). Dönüş: {"views": [ad|None, ...], "measures": [...]} (giriş sırasıyla)."""
+    from core import landmarks, view_guess
+
+    tmp = _new_job_dir()
+    tmp.mkdir(parents=True, exist_ok=True)
+    try:
+        lm = pipeline._MODELS.get("landmarker") or landmarks.create_landmarker()
+        measures = []
+        for i, f in enumerate(photos[:12]):
+            path = tmp / f"{i}{Path(f.filename or '').suffix.lower() or '.jpg'}"
+            with path.open("wb") as out:
+                shutil.copyfileobj(f.file, out)
+            measures.append(view_guess.measure(path, lm))
+        slots = [v for v in free.split(",") if v] or list(view_guess.VIEWS)
+        return {"views": view_guess.assign(measures, slots), "measures": measures}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)  # açı tahmini için yüklenen fotoğraf saklanmaz
 
 
 # def (async değil): FastAPI bunu thread havuzunda çalıştırır, uzun GPU işi sunucuyu kilitlemez.
@@ -77,11 +102,14 @@ def reconstruct(
     left45: UploadFile = File(...),
     right90: UploadFile | None = File(None),
     left90: UploadFile | None = File(None),
+    top: UploadFile | None = File(None),
+    bottom: UploadFile | None = File(None),
     video: UploadFile | None = File(None),
 ):
     job_dir = _new_job_dir()
     inputs = _save_inputs(
-        job_dir, dict(front=front, right45=right45, left45=left45, right90=right90, left90=left90, video=video)
+        job_dir, dict(front=front, right45=right45, left45=left45, right90=right90, left90=left90,
+                      top=top, bottom=bottom, video=video)
     )
     try:
         return pipeline.run(job_dir, inputs).to_json()

@@ -25,6 +25,9 @@ FACE_MIN_PX = 100         # yüz genişliği piksel (testlerde ≈ 130–410, 14
 CROSS_MIN_YAW = 15        # çaprazda |yaw| bunun altındaysa baş hiç dönmemiş sayılır (yön belirsiz)
 
 
+PROFILE_SEEN_YAW = 45   # bu açının üstündeki yüz, 90° alanında profil sayılır
+
+
 def check_all(inputs: dict[str, Path], landmarker) -> dict:
     """Dönüş (CONTRACT §5):
     {"ok": bool, "photos": {"front": {"ok": bool, "yaw_deg": float, "blur": float, "messages": [str]}, ...}}
@@ -128,7 +131,8 @@ def _yaw_messages(name: str, yaw: float) -> list[str]:
         # Hiç dönmemiş: etiketten beklenen yönü söyle
         return [f"Başınızı yaklaşık {want}° {_side(exp)} çevirin; bu fotoğraf neredeyse karşıdan çekilmiş."]
     # Yön etiketle ters olabilir (CONTRACT §3: oturtma yaw işaretinden bulur) → yalnız büyüklüğe bak
-    if a < want - tol:
+    # MediaPipe tam profilde yaw'ı ~50–60° sanır (2026-12-06 ölçümü); 90° fotoğrafa bu yüzden "daha çevirin" denmez
+    if a < want - tol and not (want == 90 and a >= PROFILE_SEEN_YAW):
         return [f"Başınızı biraz daha {_side(yaw)} çevirin."]
     if a > want + tol and want < 90:
         return ["Başınızı biraz daha az çevirin; iki gözünüz de görünsün."]

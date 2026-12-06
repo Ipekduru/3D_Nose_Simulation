@@ -105,7 +105,8 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
         res.mode = "safe"
         traceback.print_exc()
 
-    from core import export, face_contour, fit, focal, landmarks, nose_contour, nose_vggt, photo_check, profile, regions, texture
+    from core import (export, extra_cams, face_contour, fit, focal, landmarks, nose_contour, nose_vggt, photo_check,
+                      profile, regions, texture)
 
     flame = _MODELS.get("flame")
 
@@ -117,13 +118,16 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
     lms = step("landmarks", landmarks.detect_all, inputs, _MODELS.get("landmarker"))
     # ±90° profiller yalnız burna katkı verir: MediaPipe tam profilde de bazen yüz "bulur" ama açıyı ~40° sanır;
     # o noktalar yüz şekline, odağa ve dokuya karışınca yüz genişliyor, şakağa kulak dokusu basılıyordu.
+    # Üstten/alttan fotoğraflar da (extra_cams) yüz şekline girmez: yalnız doku ve karşılaştırma kamerası.
     all_lms = lms
-    lms = {k: v for k, v in lms.items() if not k.startswith(tuple(f"{a}_" for a in profile.PROFILE_VIEWS))}
+    side_only = profile.PROFILE_VIEWS + extra_cams.EXTRA_VIEWS
+    lms = {k: v for k, v in lms.items() if not k.startswith(tuple(f"{a}_" for a in side_only))}
 
     # 1b) Odak uzaklığı: EXIF yoksa (WhatsApp vb.) yüz çevresine en iyi oturan odak seçilir
     try:
         foc = step("focal", focal.choose, lms, inputs, flame)
         lms = focal.apply(lms, float(foc["f35"]))
+        all_lms = focal.apply(all_lms, float(foc["f35"]))   # aynı telefon: üstten/alttan da bu odakla
         if not int(foc["exif"]):
             res.warnings.append(f"Fotoğraflarda kamera bilgisi (EXIF) yok: odak uzaklığı {float(foc['f35']):.0f} mm tahmin edildi.")
     except Exception as e:  # noqa: BLE001  (odak tahmini çökerse varsayılan odakla devam)
@@ -153,9 +157,27 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
             res.warnings.append(f"Profil adımı çalışmadı ({type(e).__name__}): burun çapraz fotoğraflardan.")
             prof = {}
 
-    # 3a) Burun konturu
+    # 2d) Üstten / alttan kameraları (yüz modeli üzerinde, burundan önce: burun adımı da kullanır;
+    #     bulunamazsa o fotoğraf yalnız kullanılmaz)
+    fitted_tex, lms_tex, xc = fitted, lms, {}
+    if any(a in inputs for a in extra_cams.EXTRA_VIEWS):
+        try:
+            xc = step("extra_cams", extra_cams.estimate, verts, flame.faces, all_lms)
+            fitted_tex = {**fitted, **xc}
+            lms_tex = {**lms, **{k: v for k, v in all_lms.items() if k.startswith(tuple(f"{a}_" for a in extra_cams.EXTRA_VIEWS))}}
+            missing = [a for a in extra_cams.EXTRA_VIEWS if a in inputs and f"cam_{a}" not in xc]
+            if missing:
+                names = {"top": "üstten", "bottom": "alttan"}
+                res.warnings.append(f"{', '.join(names[a] for a in missing).capitalize()} fotoğraf kullanılamadı (yüz/kamera bulunamadı).")
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            res.warnings.append(f"Üstten/alttan fotoğraf adımı çalışmadı ({type(e).__name__}).")
+            fitted_tex, lms_tex, xc = fitted, lms, {}
+
+    # 3a) Burun konturu (ön %50, diğer görünümler eşit pay: nose_contour.VIEW_SHARE_FRONT)
     try:
-        verts = step("nose_contour", nose_contour.refine, verts, fitted, lms, inputs, profiles=prof)["verts"]
+        verts = step("nose_contour", nose_contour.refine, verts, fitted, lms_tex, inputs, profiles=prof,
+                     extras=xc)["verts"]
     except Exception as e:  # noqa: BLE001
         fallback("nose_contour", e)
 
@@ -168,7 +190,7 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
 
     # 4) Doku
     try:
-        tex = step("texture", texture.bake, verts, flame.faces, fitted, inputs, lms)
+        tex = step("texture", texture.bake, verts, flame.faces, fitted_tex, inputs, lms_tex)
     except Exception as e:  # noqa: BLE001
         fallback("texture", e)
         tex = step("texture", texture.bake_front_only, verts, flame.faces, fitted, inputs)
@@ -182,7 +204,7 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
     # 6) Fotoğraf açısı görünümü (kameralar + tarayıcıda açılan fotoğraf kopyaları); çökerse yalnız bu mod yok
     try:
         from core import photo_cams
-        photo_cams.write(job_dir, inputs, fitted, prof)
+        photo_cams.write(job_dir, inputs, fitted_tex, prof)
     except Exception:  # noqa: BLE001
         traceback.print_exc()
 

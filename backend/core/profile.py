@@ -59,6 +59,9 @@ SWAP_GAIN = 0.7         # yüklenen alanın tersi yön ancak hatası bunun katı
 NOSE_GAP_MM = 3.0       # burun bandının üst/alt kenarından bu kadar pay
 FOREHEAD_MM = 15.0      # burun kökünün bu kadar üstüne kadar (alın çoğu zaman perçemle örtülü)
 CHIN_MM = 60.0          # burun altının bu kadar altına kadar (çene ucu)
+HEAD_IN_FG_MIN = 0.85   # kabul: modelin kafa izdüşümünün en az bu kadarı fotoğraftaki kişinin içinde olmalı
+                        # (sakallı adam, 2026-12-06: en büyük ten parçası boyun+kulaktı, kafa boyuna oturdu)
+PART_MIN = 0.15         # ten parçaları birleşimi: en büyüğün bu oranından büyük parçalar
 _DEBUG = False
 
 
@@ -144,9 +147,11 @@ def skin_lab(inputs: dict, lms: dict | None):
     return np.median(np.concatenate(patches), 0)
 
 
-def skin_mask(rgb, fg, skin, l_down=None):
+def skin_mask(rgb, fg, skin, l_down=None, parts=False):
     """Kişi maskesi içinde ten rengindeki pikseller (yüzün önüne sarkan ince saç telleri ten sayılmaz,
-    tellerin kestiği yerler kapatma ile birleşir). En büyük parça; yoksa None."""
+    tellerin kestiği yerler kapatma ile birleşir). En büyük parça; yoksa None.
+    parts=True: en büyüğün PART_MIN'inden büyük bütün parçaların birleşimi (sakal yüz tenini boyundan ayırınca
+    yüz parçası küçük kalır, en büyük parça boyun olur)."""
     import cv2
 
     h, w = rgb.shape[:2]
@@ -161,8 +166,34 @@ def skin_mask(rgb, fg, skin, l_down=None):
     n, cc, st, _ = cv2.connectedComponentsWithStats(m)
     if n < 2:
         return None
-    m = (cc == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))).astype(np.uint8)
+    area = st[1:, cv2.CC_STAT_AREA]
+    if parts:
+        keep = 1 + np.where(area >= PART_MIN * area.max())[0]
+        m = np.isin(cc, keep).astype(np.uint8)
+    else:
+        m = (cc == 1 + int(np.argmax(area))).astype(np.uint8)
     return cv2.resize(m, (w, h), interpolation=cv2.INTER_NEAREST)
+
+
+def _head_in_fg(p, head_tris, f, w, h, fg):
+    """Modelin kafa izdüşümünün fotoğraftaki kişi maskesi içinde kalan oranı (fg yoksa 1)."""
+    import cv2
+
+    if fg is None:
+        return 1.0
+    k = WORK_PX / max(h, w)
+    sz = (max(1, round(w * k)), max(1, round(h * k)))
+    R = _rot(*p[:3])
+    pc = head_tris.reshape(-1, 3) @ R.T + p[3:6]
+    z = np.maximum(-pc[:, 2], 1e-3)
+    uv = np.stack([w / 2 + f * pc[:, 0] / z, h / 2 - f * pc[:, 1] / z], 1) * k
+    m = np.zeros((sz[1], sz[0]), np.uint8)
+    cv2.fillPoly(m, list(np.round(uv.reshape(-1, 3, 2)).astype(np.int32)), 1)
+    n = int(m.sum())
+    if n == 0:
+        return 0.0
+    g = cv2.resize(fg, sz, interpolation=cv2.INTER_NEAREST)
+    return float((m & g).sum()) / n
 
 
 def _target_mask(fg, smask, px_per_m, rgb=None, busy=False):
@@ -283,6 +314,9 @@ def estimate(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None, 
     lab = _components(len(verts), faces)
     head = np.where(lab == np.bincount(lab).argmax())[0]
     pts3, tip, full3, keys, (subn, nasion) = _midline_points(verts, head)
+    hset = np.zeros(len(verts), bool)
+    hset[head] = True
+    head_tris = verts[faces[hset[faces].all(1)][::4]]     # kafa izdüşümü kontrolü için (seyreltilmiş)
     face_len_m = (nasion + FOREHEAD_MM - (subn - CHIN_MM)) / 1000.0      # kullanılan profil çizgisinin boyu
 
     skin = skin_lab(inputs, lms)
@@ -319,9 +353,18 @@ def estimate(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None, 
             pitch0 = roll0 = 0.0
             d0 = 0.6
         smask = skin_mask(rgb, mask, skin, SKIN_L_DOWN_PROFILE) if skin is not None else None
+        sparts = skin_mask(rgb, mask, skin, SKIN_L_DOWN_PROFILE, parts=True) if skin is not None else None
+        # Profil çizgisi adayları: en büyük ten parçası, büyük ten parçalarının birleşimi, kişi silueti (sakal dahil).
+        # Her biriyle kamera aranır; kafası kişinin içine düşen (HEAD_IN_FG_MIN) en düşük hatalı sonuç seçilir.
+        sources = []
+        for nm, m_ in (("ten", smask), ("ten parçaları", sparts), ("kişi", None if busy else mask)):
+            if m_ is not None and not any(np.array_equal(m_, x) for _, x in sources):
+                sources.append((nm, m_))
+        if not sources:
+            sources = [("kişi", mask)]
         best = None
-        for direction in (-1, +1):
-            curve = _profile_curve(smask if smask is not None else mask, direction)
+        for (src_name, src), direction in [(sc, d) for sc in sources for d in (-1, +1)]:
+            curve = _profile_curve(src, direction)
             if len(curve) < 20:
                 continue
             img = np.zeros((h, w), np.uint8)
@@ -380,18 +423,23 @@ def estimate(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None, 
                 ext = curve[np.argmin(curve[:, 0])] if direction < 0 else curve[np.argmax(curve[:, 0])]
                 if np.linalg.norm(tuv - ext) > TIP_TOL_MM / 1000 * f / max(dz_fin, 0.05):
                     continue
+                inside = _head_in_fg(p, head_tris, f, w, h, None if busy else mask)
+                if inside < HEAD_IN_FG_MIN:
+                    if _DEBUG:
+                        print(f"  [profile] {a} {src_name}: kafa kişinin dışına taşıyor (%{inside * 100:.0f}), atlandı")
+                    continue
                 expected = direction == (-1 if EXPECTED_YAW[a] < 0 else 1)
                 score = err if expected else err / SWAP_GAIN          # yüklenen alanın yönü öncelikli
                 if best is None or score < best[4]:
-                    best = (err, p, span_fin, direction, score)
+                    best = (err, p, span_fin, direction, score, src_name, inside)
         if best is None:
             print(f"[profile] {a}: geçerli açıda kamera bulunamadı, profil kullanılmadı")
             continue
-        err, p, span, direction, _ = best
+        err, p, span, direction, _, src_name, inside = best
         yaw_deg = math.degrees(p[0])
         ok = err <= PROFILE_MAX_ERR
-        print(f"[profile] {a}: sapma {yaw_deg:.0f}°, eğim {math.degrees(p[1]):.0f}°, hata %{err * 100:.2f} yüz boyu"
-              + ("" if ok else " → kullanılmadı"))
+        print(f"[profile] {a}: sapma {yaw_deg:.0f}°, eğim {math.degrees(p[1]):.0f}°, hata %{err * 100:.2f} yüz boyu, "
+              f"çizgi: {src_name}, kafa kişi içinde %{inside * 100:.0f}" + ("" if ok else " → kullanılmadı"))
         if not ok:
             continue
         R = _rot(*p[:3])
@@ -401,5 +449,7 @@ def estimate(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None, 
         out[f"hw_{a}"] = np.array([h, w], np.float32)
         out[f"perr_{a}"] = np.float32(err * span)
         out[f"pyaw_{a}"] = np.float32(yaw_deg)
-        out[f"tmask_{a}"] = _target_mask(mask, smask, f / max(-float((R @ tip)[2] + p[5]), 0.05), rgb, busy)
+        # Hedef maske ten parçalarının birleşimiyle: en büyük parça boyunsa burun hedeften düşüyordu
+        out[f"tmask_{a}"] = _target_mask(mask, sparts if sparts is not None else smask,
+                                         f / max(-float((R @ tip)[2] + p[5]), 0.05), rgb, busy)
     return out

@@ -20,6 +20,8 @@ DENENİP BIRAKILAN = refine_landmarks(): aşağıdaki adımlar. Noktalara iyi uy
 Profil (right90/left90): MediaPipe tam profilde nokta bulamaz; kamerası core/profile.py'de yüz profil
 çizgisinden bulunur, refine(profiles=...) ile verilirse burun silueti o fotoğrafların kenarına da çekilir
 (burun sırtı, uç çıkıklığı ve kolumella açısı en net profilde görünür). Verilmezse davranış aynı.
+Üstten/alttan (extras=core/extra_cams çıktısı): MediaPipe noktaları ve fotoğraf kenarlarıyla çaprazlar gibi
+kullanılır (USE_TOP_BOTTOM). Görünüm payları VIEW_SHARE_FRONT ile (ön %50, diğerleri eşit; 2026-12-06).
 TODO: video kareleri (F13).
 
 Dönüş: {"verts": (5023, 3) m, + teşhis anahtarları}
@@ -240,7 +242,13 @@ MAX_TIP_MM = 11.0      # güvenlik freni: burun ucu bundan fazla oynarsa şüphe
 MAX_MOVE_MM = 35.0     # güvenlik freni: herhangi bir köşe bundan fazla oynarsa kesin bozulma
 ON_OUTLINE_PX = 5.0   # kontur köşesi dış çizgiye bu kadar yakınsa siluet sayılır (REF_SPAN_PX ölçeğinde)
 NO_GAIN_RATIO = 0.9    # güvenlik freni: siluet hatası en az %10 azalmalı
-W_PROFILE = 3.0        # profil görünümünün siluet ağırlığı (çaprazlara göre)
+# Görünüm payları (Sena, 2026-12-06): ön fotoğraf %50; kalan %50 kullanılan diğer görünümlere (çaprazlar, profiller,
+# üstten, alttan) EŞİT bölünür. Ön terim burnun önden izdüşümünü sabit tutar (önden şekil zaten ön fotoğrafa oturtuldu).
+# Ölçek: 3 fotoğrafta (ön + 2 çapraz) eski davranışla aynı (ön 1, her çapraz 1).
+VIEW_SHARE_FRONT = 0.5
+_BASE_SHARE = 0.25     # eski ayarda bir çaprazın payı → ağırlık 1
+USE_TOP_BOTTOM = True  # üstten/alttan fotoğraf burun siluetine katılsın mı (False: yalnız dokuda)
+EXTRA_VIEWS = ("top", "bottom")
 
 
 def _edge_pairs(faces: np.ndarray):
@@ -365,7 +373,7 @@ def _edge_err(v, r, c):
 
 
 def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | None = None,
-           device: str = "cuda", profiles: dict | None = None) -> dict:
+           device: str = "cuda", profiles: dict | None = None, extras: dict | None = None) -> dict:
     import cv2
     from core.landmarks import load_rgb
 
@@ -377,7 +385,9 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
     side = [a for a in views if abs(float(lms[f"{a}_yaw"])) >= SIL_MIN_YAW and a in inputs]
     profiles = profiles or {}
     prof = [k[4:] for k in profiles if k.startswith("cam_") and k[4:] not in views]
-    if not side and not prof:
+    extras = extras or {}
+    xtra = [a for a in EXTRA_VIEWS if USE_TOP_BOTTOM and f"cam_{a}" in extras and f"{a}_pts" in lms and a in inputs]
+    if not side and not prof and not xtra:
         return {"verts": verts}
     front = min(views, key=lambda a: abs(float(lms[f"{a}_yaw"])))
 
@@ -428,18 +438,28 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
             hh, ww = (float(x) for x in profiles[f"hw_{ad}"])
             f_ = float(profiles[f"f_{ad}"])
             span = diag_m * f_ / max(_depth(Rt), 0.05)
-            wv = W_PROFILE
+        elif ad in xtra:
+            Rt = np.asarray(extras[f"cam_{ad}"], np.float32)
+            hh, ww = (float(x) for x in lms[f"{ad}_hw"])
+            f_ = float(extras[f"f_{ad}"])
+            span = _span(ad)
         else:
             Rt = fitted[f"cam_{ad}"].astype(np.float32)
             hh, ww = (float(x) for x in lms[f"{ad}_hw"])
             f_ = float(fitted[f"f_{ad}"])
             span = _span(ad)
-            wv = 1.0
         return dict(Rt=Rt, R=torch.as_tensor(Rt[:, :3], device=dev), t=torch.as_tensor(Rt[:, 3], device=dev),
-                    f=f_, w=ww, h=hh, scale=100.0 / span, span=span, wv=wv)
+                    f=f_, w=ww, h=hh, scale=100.0 / span, span=span, wv=1.0)
 
-    cams = {a: cam(a) for a in side + prof}
-    for a in side + prof:
+    others = side + prof + xtra
+    cams = {a: cam(a) for a in others}
+    # Ön dışındaki görünümler kalan payı eşit paylaşır
+    share = (1.0 - VIEW_SHARE_FRONT) / len(others)
+    for a in others:
+        cams[a]["wv"] = share / _BASE_SHARE
+    w_front = W_FRONT * VIEW_SHARE_FRONT / (1.0 - 2 * _BASE_SHARE)
+    print(f"[nose_contour] görünümler: ön %{VIEW_SHARE_FRONT * 100:.0f}, " + ", ".join(f"{a} %{share * 100:.1f}" for a in others))
+    for a in others:
         c = cams[a]
         c["px"] = float(np.clip(c["span"] / REF_SPAN_PX, 0.25, 4.0))
         if a in prof:
@@ -480,7 +500,7 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
                                 c["w"] / 2, c["h"] / 2)
                 loss = loss + W_SIL * c["wv"] * (((uv - tgt) * nrm).sum(-1) * c["scale"]).pow(2).mean()
             uvf, _ = project(v[reg_t], fc["R"], fc["t"], fc["f"], fc["w"] / 2, fc["h"] / 2)
-            loss = loss + W_FRONT * ((uvf - uv_front0) * fc["scale"]).pow(2).sum(-1).mean()
+            loss = loss + w_front * ((uvf - uv_front0) * fc["scale"]).pow(2).sum(-1).mean()
             Dm = D * 1000
             lap = Dm - torch.zeros_like(Dm).index_add_(0, rows, Dm[nbr_r] * nbr_in) / deg_t[:, None]
             loss = loss + W_SIL_LAP * lap.pow(2).sum(-1).mean() + W_SIL_MAG * (falloff * Dm.pow(2).sum(-1)).mean()
@@ -510,4 +530,4 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
         out = verts.copy()
     return {"verts": out, "nose_region": region, "nose_max_mm": np.float32(disp.max()),
             "nose_mean_mm": np.float32(disp[region].mean()), "nose_brake": np.int8(reason), "nose_tip_mm": np.float32(disp[tip_i]),
-            "nose_profiles": np.int8(len(prof)), **diag}
+            "nose_profiles": np.int8(len(prof)), "nose_extras": np.int8(len(xtra)), **diag}

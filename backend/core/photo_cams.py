@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 MAX_PX = 1600
-VIEWS = ("front", "right45", "left45", "right90", "left90")
+VIEWS = ("front", "right45", "left45", "right90", "left90", "top", "bottom")
 
 
 def write(job_dir: Path, inputs: dict, fitted: dict, profiles: dict | None = None) -> dict:

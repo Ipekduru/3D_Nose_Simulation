@@ -16,6 +16,16 @@ export async function checkPhotos(files) {
   return res.json();
 }
 
+/** Toplu fotoğrafların açısını tahmin ettirir. free: boş açı adları. Dönüş {views: [ad|null, ...]} (sırayla). */
+export async function classifyPhotos(photos, free) {
+  const form = new FormData();
+  for (const f of photos) form.append('photos', f);
+  form.append('free', free.join(','));
+  const res = await fetch('/api/classify', { method: 'POST', body: form });
+  if (!res.ok) throw new Error(`classify: ${res.status}`);
+  return res.json();
+}
+
 export async function getJSON(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${url}: ${res.status}`);
