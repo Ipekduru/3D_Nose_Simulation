@@ -26,7 +26,7 @@ from core.flame import embedding as emb_mod
 
 N_BETAS = 30
 N_EXPR = 20          # nötre yakın ifade (gülümseme vb. için az serbestlik)
-W_BETAS = 1e-1
+W_BETAS = 3e-2  # 0.1 → 0.03: şekil ortalama yüze daha az çekilir (yanak dolgunluğu)
 W_EXPR = 2e-2
 W_DEPTH = 1.0
 ITERS_CAM = 250
@@ -38,6 +38,15 @@ ITERS_ALL = 450
 CHIN_MAP = {152: 3399, 148: 3397, 377: 3600, 176: 3393, 400: 3595, 149: 3392, 378: 3594}
 USE_CHIN = True
 CHIN_W = 6.0            # çene noktalarının ağırlığı (diğer noktalara göre)
+
+# Yanak/elmacık: 105'lik eşlemede yok → yanak dolgunluğu ve elmacık çıkıntısı ortalama yüzden geliyordu
+# (dış hat oturuyor ama 3B'de yanak dolgun). MediaPipe yanak noktaları → FLAME yüz köşesi: her fotoğrafın
+# MediaPipe 3B noktaları oturtulmuş modele 105 noktayla benzerlik hizalanıp yüz maskesinde en yakın köşe,
+# 7 iş × 3 görünümün şablondaki medyanı (sağ/sol simetrik çıktı; kontrol: çene 176 → 3393 aynı).
+CHEEK_MAP = {50: 3127, 280: 2100, 101: 3121, 330: 2094, 205: 3113, 425: 2078, 187: 3472, 411: 3727,
+             117: 2017, 346: 589, 123: 2401, 352: 1092, 147: 3476, 376: 3737, 207: 3435, 427: 3665}
+USE_CHEEK = True
+CHEEK_W = 4.0           # yanak noktalarının ağırlığı (1 iken etkisi ~1 mm kalıyordu)
 
 _EMB_CACHE: dict = {}
 
@@ -76,11 +85,12 @@ def _vertex_normals(v: np.ndarray, f: np.ndarray) -> np.ndarray:
     return vn / (np.linalg.norm(vn, axis=1, keepdims=True) + 1e-12)
 
 
-def _with_chin(emb):
-    """Resmi eşlemenin sonuna çene noktaları (köşe = barisentrik (1, 0, 0))."""
-    k = np.array(list(CHIN_MAP.values()), np.int64)
+def _with_chin(emb, mapping=None):
+    """Resmi eşlemenin sonuna ek noktalar (varsayılan çene; köşe = barisentrik (1, 0, 0))."""
+    mapping = CHIN_MAP if mapping is None else mapping
+    k = np.array(list(mapping.values()), np.int64)
     return emb_mod.Embedding(
-        mp_idx=np.concatenate([emb.mp_idx, np.array(list(CHIN_MAP), np.int64)]),
+        mp_idx=np.concatenate([emb.mp_idx, np.array(list(mapping), np.int64)]),
         faces=np.concatenate([emb.faces, -np.ones(len(k), np.int64)]),
         bary=np.concatenate([emb.bary, np.tile(np.array([[1, 0, 0]], np.float32), (len(k), 1))]),
         vert_idx=np.concatenate([emb.vert_idx, np.stack([k, k, k], 1)]))
@@ -89,6 +99,8 @@ def _with_chin(emb):
 def fit_multiview(lms: dict, flame) -> dict:
     dev = flame.device
     emb = _embedding(flame)
+    if USE_CHEEK:
+        emb = _with_chin(emb, CHEEK_MAP)
     if USE_CHIN:
         emb = _with_chin(emb)
     views = sorted({k[: -len("_pts")] for k in lms if k.endswith("_pts")})
@@ -158,8 +170,11 @@ def fit_multiview(lms: dict, flame) -> dict:
                 view = -pc / pc.norm(dim=1, keepdim=True)
                 cos = ((lmk_n @ R.T) * view).sum(-1)
                 c["w"] = ((cos - 0.05) / 0.3).clamp(0.0, 1.0)
+                n_chin = len(CHIN_MAP) if USE_CHIN else 0
                 if USE_CHIN:
-                    c["w"][-len(CHIN_MAP):] *= CHIN_W
+                    c["w"][-n_chin:] *= CHIN_W
+                if USE_CHEEK:
+                    c["w"][len(c["w"]) - n_chin - len(CHEEK_MAP):len(c["w"]) - n_chin] *= CHEEK_W
 
     cam_params = [c["rot"] for c in cams.values()] + [c["t"] for c in cams.values()]
 
