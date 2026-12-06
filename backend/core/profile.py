@@ -44,7 +44,9 @@ NOT_PROFILE_YAW = 25.0
 # Profil kamerasının uzaklığı / aynı yandaki çapraz kameranınki (aynı çekim: ~0,85–1,17 ölçüldü). Dışındaki
 # eşleşme yanlış yere kilitlenmiştir (ör. modelin yüzü boyuna oturmuş: 1,49 → burun büyüyüp sarkıyordu).
 DIST_OK = (0.75, 1.3)
-TIP_TOL_MM = 15.0         # modelin burun ucu ile profil çizgisinin en öndeki noktası arasında izin verilen uzaklık   # MediaPipe sapması bunun altındaysa fotoğraf önden çekilmiştir
+TIP_TOL_MM = 15.0
+SHADOW_AB = 10.0          # hedef maske: renk tonu arka plana bu kadar yakın (Lab a,b) ...
+SHADOW_L = 70.0           # ... ve arka plandan en çok bu kadar koyu piksel duvar gölgesidir         # modelin burun ucu ile profil çizgisinin en öndeki noktası arasında izin verilen uzaklık   # MediaPipe sapması bunun altındaysa fotoğraf önden çekilmiştir
 TARGET_NEAR_MM = 4.0    # hedef maske: tene bu kadar yakın kişi pikselleri
 TRIM = 0.75             # en iyi %75 nokta (saç perçemi, sakal gibi aykırılar dışarıda)
 PROFILE_MAX_ERR = 0.02  # kabul: kırpılmış ortalama hata ≤ yüz boyunun %2'si
@@ -163,8 +165,13 @@ def skin_mask(rgb, fg, skin, l_down=None):
     return cv2.resize(m, (w, h), interpolation=cv2.INTER_NEAREST)
 
 
-def _target_mask(fg, smask, px_per_m):
-    """Burun silueti için hedef maske (WORK_PX ölçeğinde, uint8)."""
+def _target_mask(fg, smask, px_per_m, rgb=None, busy=False):
+    """Burun silueti için hedef maske (WORK_PX ölçeğinde, uint8).
+
+    Kişi maskesinin tene yakın kısmı (dudak, burun deliği gibi ten rengi olmayan parçalar da girsin).
+    Duvara düşen gölge kişi maskesine girer ve burun ucuna yapışıktır: renk tonu arka planınki gibi (renksiz)
+    ve koyu olmayan pikseller alınmaz (gölge burnu uzatıyordu). Arka plan düz değilse kişi maskesi yok:
+    hedef doğrudan ten maskesi (yoksa 4 mm genişletme burnu sistematik büyütürdü)."""
     import cv2
 
     h, w = fg.shape
@@ -173,10 +180,20 @@ def _target_mask(fg, smask, px_per_m):
     f = cv2.resize(fg, sz, interpolation=cv2.INTER_NEAREST)
     if smask is None:
         return f
+    sm = cv2.resize(smask, sz, interpolation=cv2.INTER_NEAREST)
+    if busy:
+        return cv2.morphologyEx(sm, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))).astype(np.uint8)
     r = max(1, round(TARGET_NEAR_MM / 1000 * px_per_m * k))
-    near = cv2.dilate(cv2.resize(smask, sz, interpolation=cv2.INTER_NEAREST),
-                      cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)))
-    return (f & near).astype(np.uint8)
+    near = cv2.dilate(sm, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)))
+    out = f & near
+    if rgb is not None:
+        lab = cv2.cvtColor(cv2.resize(rgb, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2LAB).astype(np.float32)
+        b = max(4, round(BG_BAND * max(sz)))
+        band = np.concatenate([lab[:b].reshape(-1, 3), lab[: sz[1] // 2, :b].reshape(-1, 3), lab[: sz[1] // 2, -b:].reshape(-1, 3)])
+        bg = np.median(band, 0)
+        shadow = (np.linalg.norm(lab[..., 1:] - bg[1:], axis=2) < SHADOW_AB) & (lab[..., 0] > bg[0] - SHADOW_L) & (sm == 0)
+        out = out & ~shadow
+    return out.astype(np.uint8)
 
 
 def _tip_rows(curve, direction, win_px, k=3):
@@ -285,6 +302,9 @@ def estimate(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None, 
                 continue
             print(f"[profile] {a}: arka plan düz değil, yalnız ten rengiyle deneniyor")
             mask = np.ones((h, w), np.uint8)
+            busy = True
+        else:
+            busy = False
         # Başlangıç uzaklığı/eğimi: aynı taraftaki çapraz kamera (yoksa herhangi biri)
         side45 = a.replace("90", "45")
         ref = f"cam_{side45}" if f"cam_{side45}" in fitted else next((k for k in fitted if k.startswith("cam_")), None)
@@ -381,5 +401,5 @@ def estimate(verts, faces, fitted: dict, inputs: dict, lms: dict | None = None, 
         out[f"hw_{a}"] = np.array([h, w], np.float32)
         out[f"perr_{a}"] = np.float32(err * span)
         out[f"pyaw_{a}"] = np.float32(yaw_deg)
-        out[f"tmask_{a}"] = _target_mask(mask, smask, f / max(-float((R @ tip)[2] + p[5]), 0.05))
+        out[f"tmask_{a}"] = _target_mask(mask, smask, f / max(-float((R @ tip)[2] + p[5]), 0.05), rgb, busy)
     return out
