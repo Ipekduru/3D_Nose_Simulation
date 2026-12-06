@@ -87,6 +87,7 @@ async function showJob(job) {
   cameras = await getJSON(job.cameras_url ?? `/api/files/${job.job_id}/cameras.json`).then((c) => c.views).catch(() => null);
   if (cameras && !Object.keys(cameras).length) cameras = null;
   $('compare-seg').querySelector('[data-mode="photo"]').hidden = !cameras;
+  viewer.setHeadPitch(cameras?.front ?? null);   // standart görünümler kişinin baş duruşuna göre
   setCompare(narrow() ? 'curtain' : 'split');
   goView('front', 'right');
 }
