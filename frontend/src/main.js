@@ -2,7 +2,7 @@
 // Akış: 1) Fotoğraflar ekranı → model oluşunca 2) Düzenle ekranı (öncesi | sonrası + araç paneli) → 3) Dışa aktar.
 import { reconstruct, getJSON } from './api.js';
 import { createUpload } from './upload/upload.js';
-import { createViewer, VIEWS } from './viewer/viewer.js';
+import { createViewer, VIEWS, DIFF_MAX_MM, DIFF_STOPS } from './viewer/viewer.js';
 import { TOOLS, applyTools, personalize } from './tools/tools.js';
 import { state, setValue, undo, reset, setJob, onChange } from './state.js';
 import { createCompare } from './compare/compare.js';
@@ -105,6 +105,18 @@ const COMPARE = [['split', 'Yan yana'], ['curtain', 'Perde'], ['single', 'Yalnı
 const stage = document.querySelector('.stage');
 $('compare-seg').innerHTML = COMPARE.map(([id, l]) => `<button type="button" data-mode="${id}" aria-pressed="false">${l}</button>`).join('');
 $('compare-seg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setCompare(b.dataset.mode); });
+
+// ---------- Fark haritası (F16): sonrası modeli öncesine göre kaç mm oynadıysa o renkte ----------
+$('diff-seg').innerHTML = '<button type="button" id="diff-toggle" aria-pressed="false" title="Sonrası modelini öncesine göre kaç mm değiştiyse o renkte gösterir">Fark haritası</button>';
+$('diff-legend').innerHTML = `<b>Fark (mm)</b><span class="diff-bar" style="background:linear-gradient(90deg, ${DIFF_STOPS.map(([t, c]) => `${c} ${t * 100}%`).join(', ')})"></span>
+  <span class="diff-ticks">${[0, 1, 2, 3, DIFF_MAX_MM].map((v) => `<span>${v === DIFF_MAX_MM ? `${v}+` : v}</span>`).join('')}</span>`;
+$('diff-toggle').addEventListener('click', () => {
+  const on = $('diff-toggle').getAttribute('aria-pressed') !== 'true';
+  $('diff-toggle').setAttribute('aria-pressed', String(on));
+  $('diff-legend').hidden = !on;
+  viewer.setDiff(on);
+});
+
 let curtainX = 0.5;
 function setCompare(m) {
   stage.dataset.mode = m;

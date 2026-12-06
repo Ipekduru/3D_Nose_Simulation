@@ -16,6 +16,19 @@ export const VIEWS = {
 };
 const DISTANCE = 0.45; // metre
 
+// Fark haritası renk skalası: 0 → açık sarı, DIFF_MAX_MM ve üstü → koyu kırmızı (lejant main.js'te aynı duraklar).
+export const DIFF_MAX_MM = 4;
+export const DIFF_STOPS = [[0, '#fde68a'], [0.35, '#f59e0b'], [0.7, '#dc2626'], [1, '#7f1d1d']];
+const DIFF_RGB = DIFF_STOPS.map(([t, h]) => [t, new THREE.Color(h).convertSRGBToLinear()]);
+function diffColor(t, out) {
+  t = Math.min(1, Math.max(0, t));
+  let k = 1;
+  while (k < DIFF_RGB.length - 1 && t > DIFF_RGB[k][0]) k++;
+  const [t0, a] = DIFF_RGB[k - 1], [t1, b] = DIFF_RGB[k];
+  const u = (t - t0) / (t1 - t0 || 1);
+  out[0] = a.r + (b.r - a.r) * u; out[1] = a.g + (b.g - a.g) * u; out[2] = a.b + (b.b - a.b) * u;
+}
+
 /**
  * Yumuşak köşe normalleri. GLB'de normal yok → GLTFLoader düz gölgeleme açar, her üçgen ayrı bir yüzey
  * gibi görünür (köşeli, "pikselli" görüntü). Doku için UV dikişlerinde köşeler kopyalandığından
@@ -85,6 +98,8 @@ export function createViewer(container) {
   let model = null;    // sonrası
   let before = null;   // öncesi
   let overlay = null;  // bölge vurgusu (sonrası mesh'inin çocuğu, aynı position dizisini paylaşır)
+  let diff = null;     // fark haritası (F16): sonrası mesh'inin çocuğu, köşe renkleri öncesine göre mm farkı
+  let diffOn = false;
   let target = new THREE.Vector3();
   let mode = 'split';  // 'split' yan yana · 'curtain' perde · 'single' yalnız sonrası · 'photo' fotoğrafla
   let curtain = 0.5;   // perde konumu (0–1, soldan)
@@ -130,8 +145,10 @@ export function createViewer(container) {
     before.traverse((o) => { if (o.isMesh) { o.geometry = o.geometry.clone(); o.geometry.userData = {}; } });
     scene.add(before);
     overlay = null;
+    diff = null;
     target = anchors.tip ? new THREE.Vector3(...anchors.tip) : new THREE.Box3().setFromObject(model).getCenter(new THREE.Vector3());
     setView('front');
+    if (diffOn) updateDiff();
     return model;
   }
 
@@ -168,11 +185,50 @@ export function createViewer(container) {
       }
     }
     col.needsUpdate = true;
-    overlay.visible = !!region;
+    overlay.visible = !!region && !diffOn;
+  }
+
+  // ---------- Fark haritası (F16): her köşenin öncesine göre yer değiştirmesi (mm) → renk ----------
+  // Ölçek sabit (DIFF_MAX_MM): aynı renk her zaman aynı mm demektir. Değişmeyen yer boyanmaz (doku görünür).
+  function beforeMesh() {
+    let m = null;
+    before?.traverse((o) => { if (!m && o.isMesh) m = o; });
+    return m;
+  }
+  function updateDiff() {
+    const mesh = getMesh(), base = beforeMesh();
+    if (!mesh || !base) return;
+    if (!diff) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', mesh.geometry.attributes.position);
+      if (mesh.geometry.index) g.setIndex(mesh.geometry.index);
+      g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(mesh.geometry.attributes.position.count * 4), 4));
+      diff = new THREE.Mesh(g, new THREE.MeshBasicMaterial({
+        vertexColors: true, transparent: true, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+      }));
+      diff.renderOrder = 2;
+      mesh.add(diff);
+    }
+    const p = mesh.geometry.attributes.position.array, q = base.geometry.attributes.position.array;
+    const col = diff.geometry.attributes.color, c = col.array, rgb = [0, 0, 0];
+    for (let i = 0, n = p.length / 3; i < n; i++) {
+      const mm = Math.hypot(p[i * 3] - q[i * 3], p[i * 3 + 1] - q[i * 3 + 1], p[i * 3 + 2] - q[i * 3 + 2]) * 1000;
+      diffColor(mm / DIFF_MAX_MM, rgb);
+      c[i * 4] = rgb[0]; c[i * 4 + 1] = rgb[1]; c[i * 4 + 2] = rgb[2];
+      c[i * 4 + 3] = 0.9 * THREE.MathUtils.smoothstep(mm, 0.05, 0.5);   // < 0,05 mm boyanmaz
+    }
+    col.needsUpdate = true;
+    diff.visible = diffOn;
+  }
+  function setDiff(on) {
+    diffOn = on;
+    if (on) updateDiff(); else if (diff) diff.visible = false;
+    if (overlay) overlay.visible = !on && overlay.visible;   // bölge vurgusu fark haritasını örtmesin
   }
 
   /** Araçlar köşeleri değiştirdikten sonra gölgelemeyi günceller. */
-  function refreshNormals() { const m = getMesh(); if (m) smoothNormals(m.geometry); }
+  function refreshNormals() { const m = getMesh(); if (m) smoothNormals(m.geometry); if (diffOn) updateDiff(); }
 
   // ---------- Fotoğrafla: model, fotoğrafın oturtulmuş kamerasından; perdenin solu fotoğraf, sağı model ----------
   // Kamera arka uçtan (cameras.json, core/photo_cams.py): aynı açı, uzaklık ve odak → fark gerçek şekil farkıdır.
@@ -302,10 +358,11 @@ export function createViewer(container) {
     snapCam.up.set(0, 1, 0);
     snapCam.lookAt(target);
     snapCam.updateProjectionMatrix();
-    const vis = [model?.visible, before?.visible, overlay?.visible];
+    const vis = [model?.visible, before?.visible, overlay?.visible, diff?.visible];
     if (model) model.visible = show === 'after';
     if (before) before.visible = show === 'before';
-    if (overlay) overlay.visible = false;   // araç vurgusu paftaya girmez
+    if (overlay) overlay.visible = false;   // araç vurgusu ve fark haritası paftaya girmez
+    if (diff) diff.visible = false;
     const pr = renderer.getPixelRatio(), sz = renderer.getSize(new THREE.Vector2());
     renderer.setPixelRatio(1);
     renderer.setSize(size, size, false);
@@ -318,7 +375,8 @@ export function createViewer(container) {
     if (model) model.visible = vis[0];
     if (before) before.visible = vis[1];
     if (overlay) overlay.visible = vis[2];
+    if (diff) diff.visible = vis[3];
   }
 
-  return { renderer, scene, camera, controls, load, setView, getMesh, highlight, setMode, setCurtain, refreshNormals, setPhotoView, snapshot };
+  return { renderer, scene, camera, controls, load, setView, getMesh, highlight, setMode, setCurtain, refreshNormals, setPhotoView, snapshot, setDiff };
 }
