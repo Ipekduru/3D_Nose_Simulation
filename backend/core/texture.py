@@ -80,10 +80,10 @@ def bake_front_only(verts, faces, fitted: dict, inputs: dict, lms: dict | None =
 # dolunca delikler açık renkli üçgen gibi duruyordu; fotoğraftaki koyu delik ise model burun tabanı biraz
 # yukarıda kaldığında deliğin ALTINA (kolumella/dudak üstü) basılıyordu → iki kat delik / halka.
 NOSTRIL = True
-NOSTRIL_LO, NOSTRIL_HI = 0.4, 0.8   # köşe kapalılığı: LO altında ten, HI üstünde tam delik rengi (arada geçiş)
+NOSTRIL_LO, NOSTRIL_HI = 0.58, 0.88 # köşe kapalılığı: yalnız gerçek delik içi (ağzı doğal gölgeyle kalır)
 NOSTRIL_ZONE_MM = 10.0              # delik çevresi: bu uzaklıktaki deliğin dışı koyu delik gölgesi almaz
 NOSTRIL_DARK_L = 35.0               # Lab L: burun teninden bu kadar koyu örnek = fotoğraftaki delik gölgesi
-NOSTRIL_DEEP = 0.45                 # en derinde delik rengi bu oranda daha da koyulaşır
+NOSTRIL_DEEP = 0.28                 # en derinde delik rengi bu oranda daha da koyulaşır
 NOSE_GREY_CHROMA = 0.7              # burunda doygunluğu ten doygunluğunun bu oranından az örnek (duvar) alınmaz
 
 _EMB = {}

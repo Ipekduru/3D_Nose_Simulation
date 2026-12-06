@@ -40,7 +40,7 @@ from core import nose_contour as nc
 from core.fit import _embedding, _vertex_normals, project
 
 N_BETAS = 100
-W_BETAS = 1e-1        # fit.py ile aynı
+W_BETAS = 4e-2        # fit.py ile aynı
 W_EXPR = 2e-2
 W_LMK = 1.0
 W_SIL = 1.0

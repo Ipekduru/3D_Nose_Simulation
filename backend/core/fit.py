@@ -24,9 +24,9 @@ import torch
 from app import config
 from core.flame import embedding as emb_mod
 
-N_BETAS = 30
+N_BETAS = 100
 N_EXPR = 20          # nötre yakın ifade (gülümseme vb. için az serbestlik)
-W_BETAS = 1e-1
+W_BETAS = 4e-2
 W_EXPR = 2e-2
 W_DEPTH = 1.0
 ITERS_CAM = 250
@@ -38,6 +38,9 @@ ITERS_ALL = 450
 CHIN_MAP = {152: 3399, 148: 3397, 377: 3600, 176: 3393, 400: 3595, 149: 3392, 378: 3594}
 USE_CHIN = True
 CHIN_W = 6.0            # çene noktalarının ağırlığı (diğer noktalara göre)
+NOSE_W_FRONT = 3.5      # ön/yakın-ön görünümde burun noktalarının ağırlığı (örtülme yok, burun ortalamada kalmasın)
+NOSE_W_SIDE = 1.5       # çapraz görünümde burun noktalarının ağırlığı
+NOSE_FRONT_YAW = 20.0   # |yaw| bunun altındaysa görünüm ön sayılır
 
 _EMB_CACHE: dict = {}
 
@@ -86,11 +89,30 @@ def _with_chin(emb):
         vert_idx=np.concatenate([emb.vert_idx, np.stack([k, k, k], 1)]))
 
 
+def _nose_landmark_mask(emb, n_verts: int, device) -> torch.Tensor:
+    """nose_regions.json'daki burun bölgesine düşen embedding landmark'ları için bool maske."""
+    import json
+    from pathlib import Path
+
+    fp = Path(__file__).with_name("nose_regions.json")
+    if not fp.exists():
+        return torch.zeros(len(emb.mp_idx), dtype=torch.bool, device=device)
+    d = json.loads(fp.read_text(encoding="utf-8"))
+    r = d["regions"]["nose_all"]
+    nw = np.zeros(n_verts, np.float32)
+    idx = np.asarray(r["indices"], np.int64)
+    ok = idx < n_verts
+    nw[idx[ok]] = np.asarray(r["weights"], np.float32)[ok]
+    m = nw[emb.vert_idx].max(1) > 0.3
+    return torch.as_tensor(m, dtype=torch.bool, device=device)
+
+
 def fit_multiview(lms: dict, flame) -> dict:
     dev = flame.device
     emb = _embedding(flame)
     if USE_CHIN:
         emb = _with_chin(emb)
+    nose_lmk_mask = _nose_landmark_mask(emb, flame.n_verts, dev)
     views = sorted({k[: -len("_pts")] for k in lms if k.endswith("_pts")})
     if not views:
         raise ValueError("Hiçbir fotoğrafta yüz bulunamadı")
@@ -133,7 +155,8 @@ def fit_multiview(lms: dict, flame) -> dict:
                          device=dev, requires_grad=True)
         span = (target.max(0).values - target.min(0).values).norm()   # yüz boyutu, px
         cams[ad] = dict(rot=rot, t=t, f=f, cx=w / 2, cy=h / 2, target=target, depth=depth,
-                        scale=100.0 / span, w=torch.ones(len(target), device=dev))
+                        scale=100.0 / span, w=torch.ones(len(target), device=dev),
+                        is_front=abs(float(lms[f"{ad}_yaw"])) < NOSE_FRONT_YAW)
 
     def loss_fn(use_shape: bool):
         p = lmk3d(betas, expr)
@@ -160,6 +183,8 @@ def fit_multiview(lms: dict, flame) -> dict:
                 c["w"] = ((cos - 0.05) / 0.3).clamp(0.0, 1.0)
                 if USE_CHIN:
                     c["w"][-len(CHIN_MAP):] *= CHIN_W
+                if nose_lmk_mask.any():
+                    c["w"][nose_lmk_mask] *= NOSE_W_FRONT if c["is_front"] else NOSE_W_SIDE
 
     cam_params = [c["rot"] for c in cams.values()] + [c["t"] for c in cams.values()]
 

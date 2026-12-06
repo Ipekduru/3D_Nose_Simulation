@@ -229,14 +229,17 @@ def refine_landmarks(verts, fitted: dict, lms: dict, inputs: dict, faces: np.nda
 SIL_REGION_MM = 45.0
 SIL_MIN_YAW = 20.0      # bundan küçük |yaw| görünümde siluet kullanılmaz
 SEARCH_PX = (-25, 45)   # normal boyunca arama (− içeri, + dışarı), REF_SPAN_PX boyutundaki yüz için
+FRONT_SEARCH_PX = (-10, 16)  # ön alt burun kenarı arama (yukarı − / aşağı +)
 REF_SPAN_PX = 620.0     # test fotoğraflarında (1200×1600) yüz noktalarının köşegeni ~590–660 px
 ROUNDS = 8
 ITERS_PER_ROUND = 120
 W_SIL = 1.0
-W_FRONT = 1.0
+W_FRONT = 0.08          # hafif ön sabitleyici (eski 1.0 değeri burun ucunun aşağı inmesini/genişlemesini kilitliyordu)
+W_FRONT_LMK = 2.5       # ön fotoğraftaki MediaPipe burun noktaları (örtülme yok)
+W_FRONT_EDGE = 1.5      # ön fotoğrafta burun ucu ve kanatların alt gölge sınırı
 W_SIL_LAP = 300.0
 W_SIL_MAG = 1.0
-MAX_TIP_MM = 11.0      # güvenlik freni: burun ucu bundan fazla oynarsa şüpheli (test: normal ~7, karışık arka plan ~14)
+MAX_TIP_MM = 16.0      # güvenlik freni: burun ucu bundan fazla oynarsa şüpheli (büyük burun ucu + dikey iniş payı)
 MAX_MOVE_MM = 35.0     # güvenlik freni: herhangi bir köşe bundan fazla oynarsa kesin bozulma
 ON_OUTLINE_PX = 5.0   # kontur köşesi dış çizgiye bu kadar yakınsa siluet sayılır (REF_SPAN_PX ölçeğinde)
 NO_GAIN_RATIO = 0.9    # güvenlik freni: siluet hatası en az %10 azalmalı
@@ -364,6 +367,50 @@ def _edge_err(v, r, c):
     return float(np.abs(((tgt - uv) * nrm).sum(1)).mean())
 
 
+def _front_bottom_targets(v, faces, pairs, lower_region, fc, search=FRONT_SEARCH_PX, step_px=4.0):
+    """Ön görünümde burun ucu ve kanatların alt kenar konturunu fotoğraftaki koyu geçişe oturtur."""
+    Rt, f, w, h, px = fc["Rt"], fc["f"], fc["w"], fc["h"], fc["px"]
+    uv, pc = _project_np(v, Rt, f, w, h)
+    E, F1, F2 = pairs
+    tri = pc[faces]
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    facing = (n * -tri.mean(1)).sum(1) > 0
+    is_ce = (facing[F1] != facing[F2]) & lower_region[E[:, 0]] & lower_region[E[:, 1]]
+    if not is_ce.any():
+        return None
+    ce, f1, f2 = E[is_ce], F1[is_ce], F2[is_ce]
+    ff = np.where(facing[f1], f1, f2)
+    fv = faces[ff]
+    third = np.where((fv[:, 0] != ce[:, 0]) & (fv[:, 0] != ce[:, 1]), fv[:, 0],
+                     np.where((fv[:, 1] != ce[:, 0]) & (fv[:, 1] != ce[:, 1]), fv[:, 1], fv[:, 2]))
+    e_dir = uv[ce[:, 1]] - uv[ce[:, 0]]
+    e_unit = e_dir / (np.linalg.norm(e_dir, axis=1, keepdims=True) + 1e-9)
+    out2d = 0.5 * (uv[ce[:, 0]] + uv[ce[:, 1]]) - uv[third]
+    nrm_e = out2d - (out2d * e_unit).sum(1, keepdims=True) * e_unit
+    nrm_e /= np.linalg.norm(nrm_e, axis=1, keepdims=True) + 1e-9
+    down = nrm_e[:, 1] > 0.35          # görüntüde +y aşağı → alt burun ucu, kolumella ve kanat kenarları
+    if not down.any():
+        return None
+    ce, nrm_e = ce[down], nrm_e[down]
+    L = np.linalg.norm(uv[ce[:, 0]] - uv[ce[:, 1]], axis=1)
+    k = np.maximum(1, np.ceil(L / step_px).astype(int))
+    ia, ib = np.repeat(ce[:, 0], k), np.repeat(ce[:, 1], k)
+    t = np.concatenate([(np.arange(m) + 0.5) / m for m in k]).astype(np.float32)
+    nrm = np.repeat(nrm_e, k, axis=0).astype(np.float32)
+    p = uv[ia] * (1 - t[:, None]) + uv[ib] * t[:, None]
+    s = np.arange(round(search[0] * px), round(search[1] * px) + 1, dtype=np.float32)
+    q = p[:, None, :] + s[None, :, None] * nrm[:, None, :]
+    # Parlak burun derisinden koyu burun deliği/dudak üstü gölgesine geçiş (−grad·nrm > 0)
+    g = -(_sample(fc["gx"], q) * nrm[:, None, 0] + _sample(fc["gy"], q) * nrm[:, None, 1])
+    g = np.maximum(g, 0.0) * (1.0 - 0.35 * np.abs(s) / max(abs(s[0]), s[-1]))[None]
+    best = g.argmax(1)
+    ok = g[np.arange(len(p)), best] > fc["smin"]
+    if not ok.any():
+        return None
+    tgt = p + s[best][:, None] * nrm
+    return (ia[ok], ib[ok], t[ok], nrm[ok], tgt[ok].astype(np.float32))
+
+
 def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | None = None,
            device: str = "cuda", profiles: dict | None = None) -> dict:
     import cv2
@@ -451,9 +498,47 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
         g = cv2.GaussianBlur(g, (0, 0), max(0.8, 2 * c["px"]))
         c["gx"], c["gy"] = cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)
         mag = np.hypot(c["gx"], c["gy"])
-        c["smin"] = float(0.3 * np.percentile(mag[mag > 1e-3], 99)) if a in prof else float(np.percentile(mag, 90))
+        c["smin"] = float(0.3 * np.percentile(mag[mag > 1e-3], 99)) if a in prof else float(np.percentile(mag, 85))
     fc = cam(front)
+    fc["px"] = float(np.clip(fc["span"] / REF_SPAN_PX, 0.25, 4.0))
     uv_front0, _ = project(V[reg_t], fc["R"], fc["t"], fc["f"], fc["w"] / 2, fc["h"] / 2)
+
+    # Ön fotoğrafta burun bölgesi içindeki MediaPipe↔FLAME noktaları (örtülme yok → doğrudan 2B hedef)
+    lmk_vidx = lmk_bary = lmk_tgt = None
+    try:
+        from app import config
+        from core.flame import embedding as emb_mod
+
+        emb = emb_mod.load(config.MP_EMBEDDING, faces)
+        in_nose = region_mask[emb.vert_idx].all(1)
+        if in_nose.any():
+            vn0 = _vertex_normals_t(V, torch.as_tensor(faces, device=dev)).cpu().numpy()
+            l3_0 = (verts[emb.vert_idx] * emb.bary[..., None]).sum(1)
+            ln_0 = (vn0[emb.vert_idx] * emb.bary[..., None]).sum(1)
+            ln_0 /= np.linalg.norm(ln_0, axis=1, keepdims=True) + 1e-12
+            pc_0 = l3_0 @ fc["Rt"][:, :3].T + fc["Rt"][:, 3]
+            view_0 = -pc_0 / (np.linalg.norm(pc_0, axis=1, keepdims=True) + 1e-12)
+            cos_0 = ((ln_0 @ fc["Rt"][:, :3].T) * view_0).sum(1)
+            keep_lmk = in_nose & (cos_0 > 0.25)
+            if keep_lmk.any():
+                lmk_vidx = torch.as_tensor(emb.vert_idx[keep_lmk], device=dev)
+                lmk_bary = torch.as_tensor(emb.bary[keep_lmk], device=dev, dtype=torch.float32)
+                lmk_tgt = torch.as_tensor(lms[f"{front}_pts"][emb.mp_idx[keep_lmk]], device=dev, dtype=torch.float32)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # Ön fotoğrafta burun ucu ve kanatların alt kenar gradyanı (delik/üst dudak sınırını yakalar)
+    has_front_edge = front in inputs
+    lower_region = region_mask & (verts[:, 1] < tip[1] + 0.006) & (verts[:, 2] > tip[2] - 0.032)
+    if has_front_edge:
+        gf = cv2.cvtColor(load_rgb(inputs[front])[0], cv2.COLOR_RGB2GRAY).astype(np.float32)
+        gf = cv2.GaussianBlur(gf, (0, 0), max(0.8, 1.5 * fc["px"]))
+        fc["gx"], fc["gy"] = cv2.Sobel(gf, cv2.CV_32F, 1, 0), cv2.Sobel(gf, cv2.CV_32F, 0, 1)
+        fpts = lms[f"{front}_pts"]
+        x0, y0 = np.clip(fpts.min(0).astype(int), 0, [int(fc["w"]) - 1, int(fc["h"]) - 1])
+        x1, y1 = np.clip(fpts.max(0).astype(int), 1, [int(fc["w"]), int(fc["h"])])
+        fmag = np.hypot(fc["gx"][y0:y1, x0:x1], fc["gy"][y0:y1, x0:x1])
+        fc["smin"] = float(np.percentile(fmag, 70)) if fmag.size else 0.0
 
     D = torch.zeros(len(region), 3, device=dev, requires_grad=True)
     opt = torch.optim.Adam([D], lr=2e-4)
@@ -468,7 +553,14 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
                 tg[a] = tuple(torch.as_tensor(x, device=dev) for x in r)
                 if rnd == 0:
                     diag[f"sil_before_{a}"] = np.float32(_edge_err(vcur, r, c))
-        if not tg:
+        fg_t = None
+        if has_front_edge:
+            rf = _front_bottom_targets(vcur, faces, pairs, lower_region, fc)
+            if rf is not None and len(rf[0]):
+                fg_t = tuple(torch.as_tensor(x, device=dev) for x in rf)
+                if rnd == 0:
+                    diag["front_edge_before"] = np.float32(_edge_err(vcur, rf, fc))
+        if not tg and fg_t is None and lmk_vidx is None:
             break
         for _ in range(ITERS_PER_ROUND):
             opt.zero_grad()
@@ -479,6 +571,16 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
                 uv, _ = project(v[ia] * (1 - tt[:, None]) + v[ib] * tt[:, None], c["R"], c["t"], c["f"],
                                 c["w"] / 2, c["h"] / 2)
                 loss = loss + W_SIL * c["wv"] * (((uv - tgt) * nrm).sum(-1) * c["scale"]).pow(2).mean()
+            if fg_t is not None:
+                ia, ib, tt, nrm, tgt = fg_t
+                uv, _ = project(v[ia] * (1 - tt[:, None]) + v[ib] * tt[:, None], fc["R"], fc["t"], fc["f"],
+                                fc["w"] / 2, fc["h"] / 2)
+                df = ((uv - tgt) * nrm).sum(-1) * fc["scale"]
+                loss = loss + W_FRONT_EDGE * torch.nn.functional.huber_loss(df, torch.zeros_like(df), delta=2.5)
+            if lmk_vidx is not None:
+                p_lmk = (v[lmk_vidx] * lmk_bary[..., None]).sum(1)
+                uv_lmk, _ = project(p_lmk, fc["R"], fc["t"], fc["f"], fc["w"] / 2, fc["h"] / 2)
+                loss = loss + W_FRONT_LMK * ((uv_lmk - lmk_tgt) * fc["scale"]).pow(2).sum(-1).mean()
             uvf, _ = project(v[reg_t], fc["R"], fc["t"], fc["f"], fc["w"] / 2, fc["h"] / 2)
             loss = loss + W_FRONT * ((uvf - uv_front0) * fc["scale"]).pow(2).sum(-1).mean()
             Dm = D * 1000
@@ -493,17 +595,24 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
         r = edge_targets(out, head_faces, faces, pairs, region_mask, c)
         if r is not None and len(r[0]):
             diag[f"sil_after_{a}"] = np.float32(_edge_err(out, r, c))
+    if has_front_edge:
+        rf = _front_bottom_targets(out, faces, pairs, lower_region, fc)
+        if rf is not None and len(rf[0]):
+            diag["front_edge_after"] = np.float32(_edge_err(out, rf, fc))
     disp = np.linalg.norm(out - verts, axis=1) * 1000
 
     # Güvenlik freni: sonuç şüpheliyse burnu oynatma, oturtma çıktısını aynen döndür.
     before = [float(diag[k]) for k in diag if k.startswith("sil_before_")]
     after = [float(diag[k]) for k in diag if k.startswith("sil_after_")]
+    fe_ok = ("front_edge_before" in diag and "front_edge_after" in diag
+             and float(diag["front_edge_after"]) <= NO_GAIN_RATIO * float(diag["front_edge_before"]))
+    sil_ok = bool(before and after and np.mean(after) <= NO_GAIN_RATIO * np.mean(before))
     reason = 0
     if not np.isfinite(out).all():
         reason = 1                                   # sayısal bozulma
     elif disp[tip_i] > MAX_TIP_MM or disp.max() > MAX_MOVE_MM:
         reason = 2                                   # burun aşırı oynadı (yanlış kenara yapışma)
-    elif not before or not after or np.mean(after) > NO_GAIN_RATIO * np.mean(before):
+    elif (not sil_ok and not fe_ok) or (before and after and np.mean(after) > 1.05 * np.mean(before)):
         reason = 3                                   # kenara yaklaşamadı (kenar bulunamadı / karışık arka plan)
     if reason:
         print(f"[nose_contour] güvenlik freni ({reason}): burun değiştirilmedi")
