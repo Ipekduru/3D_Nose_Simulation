@@ -36,6 +36,20 @@ W_BALL = 1e4                 # göz küresine girme cezası (mm²)
 BALL_GAP = 0.3e-3            # kapak küre yüzeyinden en az bu kadar dışarıda (m)
 MAX_MM = 4.0                 # bundan büyük kaydırma şüpheli → fren
 GAIN = 0.9                   # ön hata en az %10 düşmeli
+OPEN_SCALE = 1.1             # hedef açıklık = MediaPipe halkası × bu: halka görünen açıklığın biraz içinde kalıyor
+                             # (en çok üst kapağın dış üçte biri); 1.0'da göz dar/çekik görünüyordu (test 6 Ara)
+
+
+def _widen(pts: np.ndarray) -> np.ndarray:
+    """Göz halkalarını dikeyde açar: her üst/alt nokta çifti ortalarından OPEN_SCALE kadar uzaklaşır; köşeler sabit."""
+    out = pts.copy()
+    for R in (MP_EYE_L, MP_EYE_R):
+        for i in range(1, 8):
+            u, l = R[i], R[16 - i]
+            m = (pts[u] + pts[l]) / 2
+            out[u] = m + (pts[u] - m) * OPEN_SCALE
+            out[l] = m + (pts[l] - m) * OPEN_SCALE
+    return out
 
 
 def _views(fitted, lms):
@@ -78,7 +92,7 @@ def refine(verts: np.ndarray, faces: np.ndarray, fitted: dict, lms: dict, emb, d
         Rt = np.asarray(fitted[f"cam_{a}"], np.float32)
         cams.append(dict(a=a, w=w, h=h, f=float(fitted[f"f_{a}"]), px=px, wt=VIEW_W.get(a, CROSS_W),
                          R=torch.as_tensor(Rt[:, :3], device=dev), t=torch.as_tensor(Rt[:, 3], device=dev),
-                         tgt=torch.as_tensor(pts[mps], device=dev)))
+                         tgt=torch.as_tensor(_widen(pts)[mps], device=dev)))
 
     # Laplacian (bölge dışı komşu = 0 kaydırma)
     e = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
