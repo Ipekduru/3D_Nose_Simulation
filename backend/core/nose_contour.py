@@ -281,7 +281,13 @@ JOINT_ITERS = 120
 W_JOINT_LAP = 25.0
 # Profilde burun sırtı ağırlığı: kemer yalnız profilde görünür; profilin payı aynı kalır, içinde sırt örnekleri bu kat
 # ağır sayılır (orta çizgi, uçtan DORSUM_Y_MM yukarıya kadar, uçtan DORSUM_Z_MM gerideye kadar).
-W_DORSUM = 3.0
+W_DORSUM = 5.0         # 3'te başörtülü sette kemerin yarısı (~0,5 mm) eksik kaldı (2026-12-06)
+# Kamera kayma payı: ön dışındaki her görünüme 2B görüntü kayması (ana nokta kayması) serbest parametre. İki profil
+# kamerası birbirine göre 1,5–2 mm kayık oturuyordu (başörtülü: sağ profil sırtı her yerde ~1 mm dışarıda, sol ~1 mm
+# içeride buluyordu) → sabit fark burna değil kameraya yüklensin, görünümler yalnız ŞEKİLDE anlaşsın.
+CAM_SHIFT = True
+W_CAM_SHIFT = 0.02      # kayma cezası (yüz boyunun %1'i biriminde, kare); 1 birim kayma ~ 1 birim hatanın %2'si
+CAM_SHIFT_MAX_MM = 3.0  # üst sınır (burun ucu derinliğinde); fazlası kamera hatası değil, tutarsız fotoğraf
 DORSUM_LMK_Y_MM = 8.0   # nose_lmk.json'da uçtan bu kadar yukarıdaki noktalar (sırt yan duvarı) yalnız ön görünümde
 DORSUM_X_MM = 6.0
 DORSUM_Y_MM = (3.0, 40.0)
@@ -367,6 +373,7 @@ def edge_targets(v, head_faces, faces, pairs, region, c, search=SEARCH_PX, step_
 
     Rt, f, w, h, px = c["Rt"], c["f"], c["w"], c["h"], c["px"]
     uv, pc = _project_np(v, Rt, f, w, h)
+    uv = uv + c.get("off", 0.0)          # ortak oturtmadaki kamera kayması (görüntü düzleminde)
     mask = np.zeros((int(h), int(w)), np.uint8)
     cv2.fillPoly(mask, list(np.round(uv[head_faces]).astype(np.int32)), 1)
     cs, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
@@ -421,6 +428,7 @@ def contour_targets(v, faces, pairs, region, c, scene, search=INTERIOR_SEARCH, s
 
     Rt, f, w, h, px = c["Rt"], c["f"], c["w"], c["h"], c["px"]
     uv, pc = _project_np(v, Rt, f, w, h)
+    uv = uv + c.get("off", 0.0)          # ortak oturtmadaki kamera kayması
     E, F1, F2 = pairs
     tri = pc[faces]
     n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
@@ -604,14 +612,15 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
         """Görünümün terimleri: {ad: ortalama dayanıklı hata}. sil: o turun kontur hedefleri."""
         c = cams[a]
         out = {}
+        sh = shift[a] if a in shift else 0.0
         if a in lmk:
             L = lmk[a]
             uv, _ = project((v[L["vi"]] * L["b"][..., None]).sum(1), c["R"], c["t"], c["f"], c["w"] / 2, c["h"] / 2)
-            out["nokta"] = _robust(((uv - L["tgt"]) * c["scale"]).pow(2).sum(-1)).mean()
+            out["nokta"] = _robust(((uv + sh - L["tgt"]) * c["scale"]).pow(2).sum(-1)).mean()
         if a in sil:
             ia, ib, tt, nrm, tgt, wgt = sil[a]
             uv, _ = project(v[ia] * (1 - tt[:, None]) + v[ib] * tt[:, None], c["R"], c["t"], c["f"], c["w"] / 2, c["h"] / 2)
-            out["kontur"] = (wgt * _robust((((uv - tgt) * nrm).sum(-1) * c["scale"]).pow(2))).sum() / wgt.sum()
+            out["kontur"] = (wgt * _robust((((uv + sh - tgt) * nrm).sum(-1) * c["scale"]).pow(2))).sum() / wgt.sum()
         if a == front:
             uvf, _ = project(v[reg_t], fc["R"], fc["t"], fc["f"], fc["w"] / 2, fc["h"] / 2)
             out["sabit"] = W_HOLD * (hold_w * ((uvf - uv_front0) * fc["scale"]).pow(2).sum(-1)).mean()
@@ -623,6 +632,7 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
         sil = {}
         for a in others:
             c = cams[a]
+            c["off"] = shift[a].detach().cpu().numpy() if a in shift else 0.0
             r = edge_targets(vnp, head_faces, faces, pairs, region_mask, c) if a in prof else None
             if r is None and a not in prof and INTERIOR_SIL:
                 r = contour_targets(vnp, faces, pairs, region_mask, c, scene)
@@ -645,13 +655,17 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
             if not tm:
                 continue
             lv = sum(tm.values()) / len(tm)
+            if a in shift:
+                lv = lv + W_CAM_SHIFT * (shift[a] * cams[a]["scale"]).pow(2).sum()
             tot = tot + share[a] * lv
             per[a] = {k: float(x) for k, x in tm.items()}
         return tot, per
 
     diag = {}
     D = torch.zeros(len(region), 3, device=dev, requires_grad=True)
+    shift = {a: torch.zeros(2, device=dev, requires_grad=True) for a in others} if CAM_SHIFT else {}
     opt = torch.optim.Adam([D], lr=2e-4)
+    opt_s = torch.optim.Adam(list(shift.values()), lr=0.1) if shift else None   # px
     sil0 = targets(verts)
     with torch.no_grad():
         loss0, per0 = data_loss(V, sil0)
@@ -664,6 +678,8 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
         sil = sil0 if rnd == 0 else targets(vcur)
         for _ in range(JOINT_ITERS):
             opt.zero_grad()
+            if opt_s:
+                opt_s.zero_grad()
             v = V.index_add(0, reg_t, D)
             loss, _ = data_loss(v, sil)
             Dm = D * 1000
@@ -671,6 +687,22 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
             loss = loss + W_JOINT_LAP * lap.pow(2).sum(-1).mean() + W_JOINT_MAG * (falloff * Dm.pow(2).sum(-1)).mean()
             loss.backward()
             opt.step()
+            if opt_s:
+                opt_s.step()
+                with torch.no_grad():
+                    for a, sv in shift.items():
+                        lim = CAM_SHIFT_MAX_MM / 1000 * cams[a]["f"] / max(_depth(cams[a]["Rt"]), 0.05)   # px
+                        n_ = sv.norm()
+                        if n_ > lim:
+                            sv.mul_(lim / n_)
+
+    for a, sv in shift.items():
+        sp = sv.detach().cpu().numpy()
+        mm = float(np.linalg.norm(sp)) / cams[a]["f"] * _depth(cams[a]["Rt"]) * 1000   # px → mm (burun ucu derinliğinde)
+        diag[f"shift_px_{a}"] = np.float32(np.linalg.norm(sp))
+        diag[f"shift_mm_{a}"] = np.float32(mm)
+    if shift:
+        print("[nose_contour] kamera kayması: " + ", ".join(f"{a} {float(diag[f'shift_mm_{a}']):.1f} mm" for a in shift))
 
     with torch.no_grad():
         out = V.index_add(0, reg_t, D).cpu().numpy()
