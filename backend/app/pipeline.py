@@ -18,7 +18,7 @@ from pathlib import Path
 
 from app import cache, config
 
-STEPS = ["check", "landmarks", "focal", "fit", "face_contour", "profile", "nose_contour", "nose_vggt", "eyelid", "texture", "regions", "export"]
+STEPS = ["check", "landmarks", "focal", "fit", "face_contour", "profile", "nose_contour", "nose_vggt", "texture", "regions", "export"]
 
 
 class PhotoError(Exception):
@@ -105,8 +105,7 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
         res.mode = "safe"
         traceback.print_exc()
 
-    from core import (export, eyelid, face_contour, fit, focal, landmarks, nose_contour, nose_vggt, photo_check, profile,
-                      regions, texture)
+    from core import export, face_contour, fit, focal, landmarks, nose_contour, nose_vggt, photo_check, profile, regions, texture
 
     flame = _MODELS.get("flame")
 
@@ -166,15 +165,6 @@ def run(job_dir: Path, inputs: dict[str, Path], start_from: str | None = None) -
             verts = step("nose_vggt", nose_vggt.refine, verts, fitted, inputs, _MODELS["vggt"])["verts"]
         except Exception as e:  # noqa: BLE001
             fallback("nose_vggt", e)
-
-    # 3c) Göz kapağı (açıklık fotoğraftakine)
-    try:
-        from core.flame import embedding
-
-        verts = step("eyelid", eyelid.refine, verts, flame.faces, fitted, lms,
-                     embedding.load(config.MP_EMBEDDING, flame.faces))["verts"]
-    except Exception as e:  # noqa: BLE001
-        fallback("eyelid", e)
 
     # 4) Doku
     try:

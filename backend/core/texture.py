@@ -58,14 +58,6 @@ EYE_ERODE_PX = 2.0      # göz açıklığı maskesi kirpik kenarından bu kadar
 # MediaPipe göz çevresi (kapak kenarı) sırasıyla
 MP_EYE_L = [33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7]
 MP_EYE_R = [362, 398, 384, 385, 386, 387, 388, 466, 263, 249, 390, 373, 374, 380, 381, 382]
-BROW_FRONT_ONLY = True  # kaş yalnız ön fotoğraftan: çaprazlarda kaş noktaları %4–7 kayık, karışınca kaş bulanık/soluk
-BROW_FRONT_COS = (0.55, 0.8)  # ön fotoğrafın kaşa bakış cos'u: üstü tek başına ön, altı normal harmanlama
-BROW_MARGIN_MM = (3.0, 7.0)   # kaş bandının (üst–alt kenar ortası) dışına bu kadar mm: tam → 0'a iner
-BROW_SHARPEN = 0.45     # kaş bölgesinde dokuya keskinleştirme miktarı (unsharp mask)
-BROW_SHARPEN_SIGMA = 1.2  # px (1024 doku için; ölçeklenir)
-# MediaPipe kaş üst ve alt kenarı (aynı sırada eşli)
-MP_BROW_UP = [[70, 63, 105, 66, 107], [300, 293, 334, 296, 336]]
-MP_BROW_LO = [[46, 53, 52, 65, 55], [276, 283, 282, 295, 285]]
 WARP = True             # landmark'a göre eğme (lms verilmezse kendiliğinden kapalı)
 WARP_SIGMA_MM = 15.0    # kaymanın yüzeyde yayılma genişliği (noktalar ~5–10 mm aralıklı)
 WARP_REG = 0.1          # RBF düzenlileştirme: tek hatalı noktayı komşularıyla yumuşatır
@@ -134,35 +126,6 @@ def _nostril_weights(n_verts):
     w = np.zeros(n_verts)
     t = np.clip((occ[ok] - NOSTRIL_LO) / (NOSTRIL_HI - NOSTRIL_LO), 0, 1)
     w[idx[ok]] = t * t * (3 - 2 * t)
-    return w
-
-
-def _brow_vertex_weight(verts, faces) -> np.ndarray:
-    """Kaş bandı ağırlığı (köşe başına 0–1): MediaPipe kaş üst/alt kenarlarının model üstündeki orta çizgisine
-    uzaklıkla; bant yarı kalınlığı + BROW_MARGIN_MM[0] içi 1, + BROW_MARGIN_MM[1] dışı 0."""
-    emb = _embedding(faces)
-    mp = list(np.asarray(emb.mp_idx))
-    vi, bc = np.asarray(emb.vert_idx), np.asarray(emb.bary)
-
-    def p3(i):
-        r = mp.index(i)
-        return (verts[vi[r]] * bc[r][:, None]).sum(0)
-
-    w = np.zeros(len(verts))
-    for up, lo in zip(MP_BROW_UP, MP_BROW_LO):
-        if any(i not in mp for i in up + lo):
-            continue
-        U, L = np.array([p3(i) for i in up]), np.array([p3(i) for i in lo])
-        M = (U + L) / 2
-        half = float(np.linalg.norm(U - L, axis=1).mean() / 2)
-        # Orta çizgiye (parçalı doğru) en yakın uzaklık
-        d = np.full(len(verts), np.inf)
-        for a, b in zip(M[:-1], M[1:]):
-            ab = b - a
-            t = np.clip(((verts - a) @ ab) / max(float(ab @ ab), 1e-12), 0, 1)
-            d = np.minimum(d, np.linalg.norm(verts - (a + t[:, None] * ab), axis=1))
-        lo_m, hi_m = half + BROW_MARGIN_MM[0] / 1000, half + BROW_MARGIN_MM[1] / 1000
-        w = np.maximum(w, np.clip((hi_m - d) / (hi_m - lo_m), 0, 1))
     return w
 
 
@@ -530,20 +493,6 @@ def _bake(verts, faces, fitted, inputs, views=None, lms=None):
             if a != "front":
                 wts[a] = wts[a] * (1.0 - own)
                 wts[a][eyeball_t] = 0.0                       # göz küresi yalnız ön fotoğraftan (iris/yansıma tutarlı)
-    brow_t = None
-    if BROW_FRONT_ONLY and "front" in names:
-        try:
-            bw = _brow_vertex_weight(verts, faces)
-            brow_t = (bw[faces[fid]] * bary).sum(1)
-            # Ön fotoğrafın kaşa yatık baktığı yerde (kaş kuyruğu) ön tek başına alınmaz: orada fotoğraf
-            # gerilmiş/gri örnekliyor; normal harmanlama kalır
-            fc = np.clip((coss["front"] - BROW_FRONT_COS[0]) / (BROW_FRONT_COS[1] - BROW_FRONT_COS[0]), 0, 1)
-            only = brow_t * fc * fc * (3 - 2 * fc)
-            for a in names:
-                if a != "front":
-                    wts[a] = wts[a] * (1.0 - only)
-        except Exception:  # noqa: BLE001  — embedding yoksa eski harmanlama
-            brow_t = None
 
     acc = np.zeros((n, 3))
     wsum = np.zeros(n)
@@ -565,13 +514,6 @@ def _bake(verts, faces, fitted, inputs, views=None, lms=None):
 
     tex = np.zeros((TEX_SIZE, TEX_SIZE, 3), np.uint8)
     tex[ys, xs] = np.clip(col, 0, 255).astype(np.uint8)
-    if brow_t is not None and BROW_SHARPEN > 0:                # kaş kılları belirgin olsun (unsharp mask)
-        f32 = tex.astype(np.float32)
-        blur = cv2.GaussianBlur(f32, (0, 0), BROW_SHARPEN_SIGMA * _PX)
-        bm = np.zeros((TEX_SIZE, TEX_SIZE), np.float32)
-        bm[ys, xs] = brow_t
-        sharp = f32 + BROW_SHARPEN * bm[..., None] * (f32 - blur)
-        tex[ys, xs] = np.clip(sharp[ys, xs], 0, 255).astype(np.uint8)
     filled = np.zeros((TEX_SIZE, TEX_SIZE), np.uint8)
     filled[ys, xs] = 1
     for _ in range(UV_PAD_PX):                                 # ada kenarlarını dışa doğru uzat
