@@ -290,5 +290,35 @@ export function createViewer(container) {
     }
   });
 
-  return { renderer, scene, camera, controls, load, setView, getMesh, highlight, setMode, setCurtain, refreshNormals, setPhotoView };
+  // ---------- Pafta (F17): sabit görünüm kamerasıyla tek kare ----------
+  // Ana tuvale anlık çizip 2B tuvale kopyalar (preserveDrawingBuffer açık). Aynı görev içinde eski boyuta
+  // döndüğü için ekranda titreme olmaz; bir sonraki karede döngü normal çizimi yapar.
+  const snapCam = new THREE.PerspectiveCamera(25, 1, 0.01, 10);
+  function snapshot(viewId, show, ctx, x, y, size) {
+    const v = VIEWS[viewId];
+    const az = THREE.MathUtils.degToRad(v.az), el = THREE.MathUtils.degToRad(v.el);
+    const dir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+    snapCam.position.copy(target).addScaledVector(dir, DISTANCE);
+    snapCam.up.set(0, 1, 0);
+    snapCam.lookAt(target);
+    snapCam.updateProjectionMatrix();
+    const vis = [model?.visible, before?.visible, overlay?.visible];
+    if (model) model.visible = show === 'after';
+    if (before) before.visible = show === 'before';
+    if (overlay) overlay.visible = false;   // araç vurgusu paftaya girmez
+    const pr = renderer.getPixelRatio(), sz = renderer.getSize(new THREE.Vector2());
+    renderer.setPixelRatio(1);
+    renderer.setSize(size, size, false);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, size, size);
+    renderer.render(scene, snapCam);
+    ctx.drawImage(renderer.domElement, 0, 0, size, size, x, y, size, size);
+    renderer.setPixelRatio(pr);
+    renderer.setSize(sz.x, sz.y, false);
+    if (model) model.visible = vis[0];
+    if (before) before.visible = vis[1];
+    if (overlay) overlay.visible = vis[2];
+  }
+
+  return { renderer, scene, camera, controls, load, setView, getMesh, highlight, setMode, setCurtain, refreshNormals, setPhotoView, snapshot };
 }
