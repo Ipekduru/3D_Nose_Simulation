@@ -8,6 +8,19 @@ oynatarak → sonuç her zaman gerçekçi bir insan kafası. Her görünümde (�
 model dış çizgisi, normal boyunca en güçlü fotoğraf kenarına çekilir; landmark terimi iç yüzü yerinde
 tutar. Kameralar oturtmadaki gibi sabit. Saç (kaş üstü), kulak ve alt boyun dışarıda.
 
+Saç örtüsü: yüzün kenarını saç örtüyorsa fotoğraftaki en güçlü kenar ten–saç sınırıdır ve gerçek yüz
+kenarının İÇİNDEDİR (yanaklar/çene içeri çekilir, yüz ovalleşir). Her hedefin iki yanı sınıflanır
+(kişi maskesi + ten rengi, core/profile.py): içi ten değilse hedef atılır (saç teli/kıyafet kenarı);
+dışı saç/kıyafetse (arka plan da ten de değil) hedef TEK YÖNLÜdür: model yalnız dışarı itilebilir,
+içeri çekilmez (gerçek yüz en az orada). Arka plan düz değilse ya da ten rengi bilinmiyorsa eski davranış.
+
+Çene noktaları: 105'lik MediaPipe→FLAME eşlemesinde çene yok; ön görünümde çenenin altı dış hatta da düşmez
+(boyuna yumuşak geçer). Bu yüzden çene boyu ortalama yüzden geliyordu: kısa yüzlü kişide model çenesi
+fotoğraftakinden %5–8 (yüz boyuna oranla) aşağıda. MediaPipe'ın çene ucu ve iki yanındaki 6 nokta FLAME
+köşelerine eşlendi (MediaPipe'ın standart yüz modeli FLAME şablonuna 105 noktayla hizalanıp en yakın köşe,
+sonra kenarı güvenilir görünümlerde ince ayar) ve landmark terimine eklendi. Çene hattının yanları
+eklenmedi: görünüme göre kayıyorlar (sabit köşeye karşılık gelmiyor).
+
 Güvenlik freni: siluet hatası azalmazsa ya da landmark hatası belirgin artarsa oturtma çıktısı aynen döner.
 
 Son olarak boyun açısı: FLAME boynu nötr duruşta; fotoğraftaki kişi başını boyuna göre farklı tutunca
@@ -38,6 +51,10 @@ ITERS_PER_ROUND = 60
 LR = 2e-2
 NO_GAIN_RATIO = 0.95
 MAX_LMK_RISE_PX = 1.5
+OCC_PROBE = 6.0       # px (REF_SPAN_PX ölçeğinde): kenarın bu kadar içi/dışı sınıflanır
+OCCLUSION = True      # saç örtüsü kuralı (yukarıda)
+from core.fit import CHIN_MAP   # noqa: E402  (MediaPipe → FLAME köşesi, açıklama fit.py'de)
+W_CHIN = 6.0
 NECK_PITCH = False             # boyun açısı düzeltmesi kapalı: arayüzde boyun daha kötü göründü (5 Ara)
 NECK_ROWS = (0.05, 0.18)      # çene altı tarama satırları (yüz boyutuna oranla); yaka genelde daha aşağıda
 NECK_WALL_DIST = 18.0          # Lab uzaklığı: bundan fazlası "duvar değil"
@@ -55,9 +72,36 @@ def face_mask(v_template: np.ndarray, lab: np.ndarray) -> np.ndarray:
     return m
 
 
+def _view_classes(rgb, skin):
+    """(kişi maskesi ya da None, ten maskesi) — tam çözünürlük, uint8."""
+    from core import profile as pf
+
+    fg = pf.foreground_mask(rgb)
+    if fg is None or skin is None:
+        return None, None
+    sk = pf.skin_mask(rgb, fg, skin)
+    return fg, sk
+
+
+def _occlusion(tgt, nrm, c):
+    """Hedef başına (tut, tek_yönlü). Sınıflama yoksa hepsi tutulur, iki yönlü."""
+    n = len(tgt)
+    if c.get("fg") is None:
+        return np.ones(n, bool), np.zeros(n, bool)
+    d = OCC_PROBE * c["px"]
+    inside = nc._sample(c["sk"], tgt - d * nrm) > 0
+    out = tgt + d * nrm
+    out_fg = nc._sample(c["fg"], out) > 0
+    out_sk = nc._sample(c["sk"], out) > 0
+    return inside, out_fg & ~out_sk
+
+
 def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -> dict:
     import cv2
     from core.landmarks import load_rgb
+    from core import profile as pf
+
+    skin = pf.skin_lab(inputs, lms) if OCCLUSION else None
 
     dev = flame.device
     faces = flame.faces
@@ -78,6 +122,8 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
     lmk_n = (vn[emb.vert_idx] * emb.bary[..., None]).sum(1)
     lmk_n /= np.linalg.norm(lmk_n, axis=1, keepdims=True) + 1e-12
 
+    chin_v = np.array(list(CHIN_MAP.values()))
+    chin_t = torch.as_tensor(chin_v, device=dev)
     cams = {}
     for a in views:
         Rt = fitted[f"cam_{a}"].astype(np.float32)
@@ -85,18 +131,25 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
         pts = lms[f"{a}_pts"]
         span = float(np.linalg.norm(pts.max(0) - pts.min(0)))
         px = float(np.clip(span / nc.REF_SPAN_PX, 0.25, 4.0))
-        g = cv2.cvtColor(load_rgb(inputs[a])[0], cv2.COLOR_RGB2GRAY).astype(np.float32)
+        rgb = load_rgb(inputs[a])[0]
+        fgm, skm = _view_classes(rgb, skin)
+        g = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
         g = cv2.GaussianBlur(g, (0, 0), max(0.8, 2 * px))
         gx, gy = cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)
         # Landmark görünürlüğü (oturtmadaki gibi: kameraya bakan noktalar)
         l3 = (verts0[emb.vert_idx] * emb.bary[..., None]).sum(1)
         pc = l3 @ Rt[:, :3].T + Rt[:, 3]
         cos = ((lmk_n @ Rt[:, :3].T) * (-pc / np.linalg.norm(pc, axis=1, keepdims=True))).sum(1)
+        cpc = verts0[chin_v] @ Rt[:, :3].T + Rt[:, 3]
+        ccos = ((vn[chin_v] @ Rt[:, :3].T) * (-cpc / np.linalg.norm(cpc, axis=1, keepdims=True))).sum(1)
         cams[a] = dict(Rt=Rt, R=torch.as_tensor(Rt[:, :3], device=dev), t=torch.as_tensor(Rt[:, 3], device=dev),
                        f=float(fitted[f"f_{a}"]), w=w, h=h, scale=100.0 / span, px=px, gx=gx, gy=gy,
                        smin=float(np.percentile(np.hypot(gx, gy), 90)),
                        target=torch.as_tensor(pts[emb.mp_idx], device=dev, dtype=torch.float32),
-                       lw=torch.as_tensor(np.clip((cos - 0.05) / 0.3, 0, 1), device=dev, dtype=torch.float32))
+                       lw=torch.as_tensor(np.clip((cos - 0.05) / 0.3, 0, 1), device=dev, dtype=torch.float32),
+                       fg=fgm, sk=skm,
+                       ctarget=torch.as_tensor(pts[list(CHIN_MAP)], device=dev, dtype=torch.float32),
+                       cw=torch.as_tensor(np.clip((ccos - 0.05) / 0.3, 0, 1), device=dev, dtype=torch.float32))
 
     b0 = np.zeros(N_BETAS, np.float32)
     nb = min(N_BETAS, len(fitted["betas"]))
@@ -113,6 +166,26 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
             tot = tot + (c["lw"] * r2).sum() / c["lw"].sum()
         return tot
 
+    def chin_loss(v):
+        tot = 0.0
+        for c in cams.values():
+            if float(c["cw"].sum()) <= 0:
+                continue
+            uv, _ = project(v[chin_t], c["R"], c["t"], c["f"], c["w"] / 2, c["h"] / 2)
+            r2 = ((uv - c["ctarget"]) * c["scale"]).pow(2).sum(-1)
+            tot = tot + (c["cw"] * r2).sum() / c["cw"].sum()
+        return tot
+
+    @torch.no_grad()
+    def chin_px(v):
+        e = []
+        for c in cams.values():
+            if float(c["cw"].sum()) <= 0:
+                continue
+            uv, _ = project(v[chin_t], c["R"], c["t"], c["f"], c["w"] / 2, c["h"] / 2)
+            e.append(float(((uv - c["ctarget"]).norm(dim=-1) * c["cw"]).sum() / c["cw"].sum()))
+        return float(np.mean(e)) if e else 0.0
+
     @torch.no_grad()
     def lmk_px(v):
         p = (v[vidx] * bary[..., None]).sum(1)
@@ -126,30 +199,35 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
         out = {}
         for a, c in cams.items():
             r = nc.edge_targets(vnp, head_faces, faces, pairs, region, c, SEARCH)
-            if r is not None and len(r[0]) >= 10:
+            if r is None:
+                continue
+            keep, one = _occlusion(r[4], r[3], c)
+            r = tuple(x[keep] for x in r) + (one[keep],)
+            if len(r[0]) >= 10:
                 out[a] = r
         return out
 
     def sil_err(vnp, tg):
         res = {}
-        for a, (ia, ib, t, nrm, tgt) in tg.items():
+        for a, (ia, ib, t, nrm, tgt, one) in tg.items():
             c = cams[a]
             p = vnp[ia] * (1 - t[:, None]) + vnp[ib] * t[:, None]
             uv, _ = nc._project_np(p, c["Rt"], c["f"], c["w"], c["h"])
-            res[a] = float(np.median(np.abs(((tgt - uv) * nrm).sum(1))))
+            d = ((uv - tgt) * nrm).sum(1)
+            d = np.where(one & (d > 0), 0.0, d)              # tek yönlü: modelin dışarıda olması hata değil
+            res[a] = float(np.median(np.abs(d)))
         return res
 
     diag = {}
     with torch.no_grad():
         diag["face_lmk_before"] = lmk_px(torch.as_tensor(verts0, device=dev))
+        diag["face_chin_before"] = chin_px(torch.as_tensor(verts0, device=dev))
     opt = torch.optim.Adam([{"params": [betas], "lr": LR}, {"params": [expr], "lr": LR / 2}])
     tg0 = None
     for rnd in range(ROUNDS):
         with torch.no_grad():
             vcur = flame.vertices(betas, expr).cpu().numpy()
-        tg = targets(vcur)
-        if not tg:
-            break
+        tg = targets(vcur)                     # boş olabilir: çene ve iç yüz noktaları yine çalışır
         if rnd == 0:
             tg0 = tg
             for a, e in sil_err(vcur, tg).items():
@@ -158,12 +236,13 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
         for _ in range(ITERS_PER_ROUND):
             opt.zero_grad()
             v = flame.vertices(betas, expr)
-            loss = W_LMK * lmk_loss(v)
-            for a, (ia, ib, tt, nrm, tgt) in tg_t.items():
+            loss = W_LMK * lmk_loss(v) + W_CHIN * chin_loss(v)
+            for a, (ia, ib, tt, nrm, tgt, one) in tg_t.items():
                 c = cams[a]
                 p = v[ia] * (1 - tt[:, None]) + v[ib] * tt[:, None]
                 uv, _ = project(p, c["R"], c["t"], c["f"], c["w"] / 2, c["h"] / 2)
                 d = ((uv - tgt) * nrm).sum(-1) * c["scale"]
+                d = torch.where(one & (d > 0), torch.zeros_like(d), d)
                 loss = loss + W_SIL * torch.nn.functional.huber_loss(d, torch.zeros_like(d), delta=HUBER)
             loss = loss + W_BETAS * betas.pow(2).sum() + W_EXPR * expr.pow(2).sum()
             loss.backward()
@@ -172,6 +251,7 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
     with torch.no_grad():
         v = flame.vertices(betas, expr)
         diag["face_lmk_after"] = lmk_px(v)
+        diag["face_chin_after"] = chin_px(v)
         out = v.cpu().numpy()
     tg1 = targets(out)
     for a, e in sil_err(out, tg1).items():
@@ -184,8 +264,9 @@ def refine(fitted: dict, lms: dict, inputs: dict, flame, device: str = "cuda") -
         reason = 1
     elif diag["face_lmk_after"] > diag["face_lmk_before"] + MAX_LMK_RISE_PX:
         reason = 2                                   # iç yüz noktalarından uzaklaştı
-    elif not before or not after or np.mean(after) > NO_GAIN_RATIO * np.mean(before):
-        reason = 3                                   # kenara yaklaşamadı
+    elif not (bool(before) and bool(after) and np.mean(after) <= NO_GAIN_RATIO * np.mean(before)) and not (
+            diag["face_chin_after"] <= NO_GAIN_RATIO * diag["face_chin_before"]):
+        reason = 3                                   # ne kenara ne çene noktalarına yaklaşabildi
     if reason:
         print(f"[face_contour] güvenlik freni ({reason}): yüz değiştirilmedi")
         res = {"verts": verts0, "betas": fitted["betas"], "expr": fitted["expr"], "face_brake": np.int8(reason)}

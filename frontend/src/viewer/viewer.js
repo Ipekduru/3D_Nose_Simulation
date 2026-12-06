@@ -86,7 +86,7 @@ export function createViewer(container) {
   let before = null;   // öncesi
   let overlay = null;  // bölge vurgusu (sonrası mesh'inin çocuğu, aynı position dizisini paylaşır)
   let target = new THREE.Vector3();
-  let mode = 'split';  // 'split' yan yana · 'curtain' perde · 'single' yalnız sonrası
+  let mode = 'split';  // 'split' yan yana · 'curtain' perde · 'single' yalnız sonrası · 'photo' fotoğrafla
   let curtain = 0.5;   // perde konumu (0–1, soldan)
 
   function resize() {
@@ -174,7 +174,80 @@ export function createViewer(container) {
   /** Araçlar köşeleri değiştirdikten sonra gölgelemeyi günceller. */
   function refreshNormals() { const m = getMesh(); if (m) smoothNormals(m.geometry); }
 
-  function setMode(m) { mode = m; }
+  // ---------- Fotoğrafla: model, fotoğrafın oturtulmuş kamerasından; perdenin solu fotoğraf, sağı model ----------
+  // Kamera arka uçtan (cameras.json, core/photo_cams.py): aynı açı, uzaklık ve odak → fark gerçek şekil farkıdır.
+  const photoCam = new THREE.PerspectiveCamera(25, 1, 0.01, 10);
+  const photoScene = new THREE.Scene();
+  const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2);
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ toneMapped: false }));
+  quad.position.z = -1;
+  photoScene.add(quad);
+  photoScene.background = new THREE.Color(0x1e2726);
+  const texCache = new Map();
+  let photo = null;   // { w, h, box: [x0, y0, x1, y1] modelin fotoğraftaki kutusu (px) }
+
+  async function setPhotoView(cam, url) {
+    let tex = texCache.get(url);
+    if (!tex) {
+      tex = await new THREE.TextureLoader().loadAsync(url);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      texCache.set(url, tex);
+    }
+    quad.material.map = tex;
+    quad.material.needsUpdate = true;
+    photoCam.clearViewOffset();
+    photoCam.fov = cam.fov;
+    photoCam.aspect = cam.w / cam.h;
+    photoCam.position.set(...cam.position);
+    photoCam.up.set(...cam.up);
+    photoCam.lookAt(new THREE.Vector3(...cam.target));
+    photoCam.updateProjectionMatrix();
+    photoCam.updateMatrixWorld();
+    // Kırpma: modelin fotoğraftaki kutusu (yüz küçük kalmasın)
+    const mesh = getMesh();
+    const box = [Infinity, Infinity, -Infinity, -Infinity];
+    if (mesh) {
+      mesh.updateMatrixWorld();
+      const pos = mesh.geometry.attributes.position, v = new THREE.Vector3();
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld).project(photoCam);
+        const x = (v.x + 1) / 2 * cam.w, y = (1 - v.y) / 2 * cam.h;
+        box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y);
+        box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y);
+      }
+    }
+    photo = { w: cam.w, h: cam.h, box: Number.isFinite(box[0]) ? box : [0, 0, cam.w, cam.h] };
+  }
+
+  /** Kap oranında, modeli kenar payıyla saran ve fotoğrafın içinde kalan kırpma (px). */
+  function photoCrop(aspect) {
+    const [x0, y0, x1, y1] = photo.box;
+    let ch = (y1 - y0) * 1.08, cw = ch * aspect;
+    if (cw < (x1 - x0) * 1.08) { cw = (x1 - x0) * 1.08; ch = cw / aspect; }
+    const k = Math.min(1, photo.w / cw, photo.h / ch);
+    cw *= k; ch *= k;
+    const cx = Math.min(Math.max((x0 + x1) / 2 - cw / 2, 0), photo.w - cw);
+    const cy = Math.min(Math.max((y0 + y1) / 2 - ch / 2, 0), photo.h - ch);
+    return [cx, cy, cw, ch];
+  }
+
+  function drawPhoto(w, h) {
+    const [x, y, cw, ch] = photoCrop(w / h);
+    photoCam.setViewOffset(photo.w, photo.h, x, y, cw, ch);
+    const tex = quad.material.map;
+    tex.repeat.set(cw / photo.w, ch / photo.h);
+    tex.offset.set(x / photo.w, 1 - (y + ch) / photo.h);
+    const sx = Math.round(w * curtain);
+    renderer.setViewport(0, 0, w, h);
+    renderer.setScissor(0, 0, sx, h);
+    renderer.render(photoScene, quadCam);
+    if (model) model.visible = true;
+    if (before) before.visible = false;
+    renderer.setScissor(sx, 0, w - sx, h);
+    renderer.render(scene, photoCam);
+  }
+
+  function setMode(m) { mode = m; controls.enabled = m !== 'photo'; }
   function setCurtain(x) { curtain = Math.min(0.95, Math.max(0.05, x)); }
 
   function draw(x, y, w, h, show) {
@@ -191,7 +264,9 @@ export function createViewer(container) {
     if (!w || !h) return;
     renderer.setScissorTest(true);
     const m = model && before ? mode : 'single';
-    if (m === 'split') {
+    if (m === 'photo') {
+      if (photo && quad.material.map) drawPhoto(w, h);
+    } else if (m === 'split') {
       const half = Math.floor(w / 2);
       camera.aspect = half / h;
       camera.updateProjectionMatrix();
@@ -215,5 +290,5 @@ export function createViewer(container) {
     }
   });
 
-  return { renderer, scene, camera, controls, load, setView, getMesh, highlight, setMode, setCurtain, refreshNormals };
+  return { renderer, scene, camera, controls, load, setView, getMesh, highlight, setMode, setCurtain, refreshNormals, setPhotoView };
 }

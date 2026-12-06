@@ -17,7 +17,10 @@ DENENİP BIRAKILAN = refine_landmarks(): aşağıdaki adımlar. Noktalara iyi uy
      verilir; bu noktalar TÜM görünümlerde (ön + çaprazlar) MediaPipe konumlarına izdüşürülür.
      Çapraz görünümler burun ucunun ne kadar çıktığını (derinliği) belirler.
   3. Laplacian düzgünlük + merkezden uzaklaştıkça artan ceza → bölge kenarında yumuşak geçiş.
-TODO: profil fotoğrafı (right90/left90) varsa siluet hedefi; video kareleri (F13).
+Profil (right90/left90): MediaPipe tam profilde nokta bulamaz; kamerası core/profile.py'de yüz profil
+çizgisinden bulunur, refine(profiles=...) ile verilirse burun silueti o fotoğrafların kenarına da çekilir
+(burun sırtı, uç çıkıklığı ve kolumella açısı en net profilde görünür). Verilmezse davranış aynı.
+TODO: video kareleri (F13).
 
 Dönüş: {"verts": (5023, 3) m, + teşhis anahtarları}
 """
@@ -237,6 +240,7 @@ MAX_TIP_MM = 11.0      # güvenlik freni: burun ucu bundan fazla oynarsa şüphe
 MAX_MOVE_MM = 35.0     # güvenlik freni: herhangi bir köşe bundan fazla oynarsa kesin bozulma
 ON_OUTLINE_PX = 5.0   # kontur köşesi dış çizgiye bu kadar yakınsa siluet sayılır (REF_SPAN_PX ölçeğinde)
 NO_GAIN_RATIO = 0.9    # güvenlik freni: siluet hatası en az %10 azalmalı
+W_PROFILE = 3.0        # profil görünümünün siluet ağırlığı (çaprazlara göre)
 
 
 def _edge_pairs(faces: np.ndarray):
@@ -361,7 +365,7 @@ def _edge_err(v, r, c):
 
 
 def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | None = None,
-           device: str = "cuda") -> dict:
+           device: str = "cuda", profiles: dict | None = None) -> dict:
     import cv2
     from core.landmarks import load_rgb
 
@@ -371,7 +375,9 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
     verts = np.asarray(verts, np.float32)
     views = [k[4:] for k in fitted if k.startswith("cam_") and f"{k[4:]}_pts" in lms]
     side = [a for a in views if abs(float(lms[f"{a}_yaw"])) >= SIL_MIN_YAW and a in inputs]
-    if not side:
+    profiles = profiles or {}
+    prof = [k[4:] for k in profiles if k.startswith("cam_") and k[4:] not in views]
+    if not side and not prof:
         return {"verts": verts}
     front = min(views, key=lambda a: abs(float(lms[f"{a}_yaw"])))
 
@@ -406,21 +412,46 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
     nbr_in = (nbr_r >= 0)[:, None].float()
     nbr_r = nbr_r.clamp(min=0)
 
-    def cam(ad):
-        Rt = fitted[f"cam_{ad}"].astype(np.float32)
-        hh, ww = (float(x) for x in lms[f"{ad}_hw"])
-        span = float(np.linalg.norm(lms[f"{ad}_pts"].max(0) - lms[f"{ad}_pts"].min(0)))
-        return dict(Rt=Rt, R=torch.as_tensor(Rt[:, :3], device=dev), t=torch.as_tensor(Rt[:, 3], device=dev),
-                    f=float(fitted[f"f_{ad}"]), w=ww, h=hh, scale=100.0 / span)
+    def _span(ad):
+        return float(np.linalg.norm(lms[f"{ad}_pts"].max(0) - lms[f"{ad}_pts"].min(0)))
 
-    cams = {a: cam(a) for a in side}
-    for a in side:
-        g = cv2.cvtColor(load_rgb(inputs[a])[0], cv2.COLOR_RGB2GRAY).astype(np.float32)
-        span = float(np.linalg.norm(lms[f"{a}_pts"].max(0) - lms[f"{a}_pts"].min(0)))
-        cams[a]["px"] = float(np.clip(span / REF_SPAN_PX, 0.25, 4.0))
-        g = cv2.GaussianBlur(g, (0, 0), max(0.8, 2 * cams[a]["px"]))
-        cams[a]["gx"], cams[a]["gy"] = cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)
-        cams[a]["smin"] = float(np.percentile(np.hypot(cams[a]["gx"], cams[a]["gy"]), 90))
+    def _depth(Rt):
+        return -float((Rt[:, :3] @ tip + Rt[:, 3])[2])
+
+    # Profilde MediaPipe noktası yok: yüz boyu (px) ön görünümdeki nokta köşegeninin metre karşılığından
+    Rf = fitted[f"cam_{front}"].astype(np.float32)
+    diag_m = _span(front) * _depth(Rf) / float(fitted[f"f_{front}"])
+
+    def cam(ad):
+        if ad in prof:
+            Rt = np.asarray(profiles[f"cam_{ad}"], np.float32)
+            hh, ww = (float(x) for x in profiles[f"hw_{ad}"])
+            f_ = float(profiles[f"f_{ad}"])
+            span = diag_m * f_ / max(_depth(Rt), 0.05)
+            wv = W_PROFILE
+        else:
+            Rt = fitted[f"cam_{ad}"].astype(np.float32)
+            hh, ww = (float(x) for x in lms[f"{ad}_hw"])
+            f_ = float(fitted[f"f_{ad}"])
+            span = _span(ad)
+            wv = 1.0
+        return dict(Rt=Rt, R=torch.as_tensor(Rt[:, :3], device=dev), t=torch.as_tensor(Rt[:, 3], device=dev),
+                    f=f_, w=ww, h=hh, scale=100.0 / span, span=span, wv=wv)
+
+    cams = {a: cam(a) for a in side + prof}
+    for a in side + prof:
+        c = cams[a]
+        c["px"] = float(np.clip(c["span"] / REF_SPAN_PX, 0.25, 4.0))
+        if a in prof:
+            # Profil: fotoğraf yerine temiz siluet maskesi (saç telleri, kıyafet deseni kenar sanılmasın)
+            g = cv2.resize(np.asarray(profiles[f"tmask_{a}"], np.float32), (int(c["w"]), int(c["h"])),
+                           interpolation=cv2.INTER_LINEAR) * 255.0
+        else:
+            g = cv2.cvtColor(load_rgb(inputs[a])[0], cv2.COLOR_RGB2GRAY).astype(np.float32)
+        g = cv2.GaussianBlur(g, (0, 0), max(0.8, 2 * c["px"]))
+        c["gx"], c["gy"] = cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)
+        mag = np.hypot(c["gx"], c["gy"])
+        c["smin"] = float(0.3 * np.percentile(mag[mag > 1e-3], 99)) if a in prof else float(np.percentile(mag, 90))
     fc = cam(front)
     uv_front0, _ = project(V[reg_t], fc["R"], fc["t"], fc["f"], fc["w"] / 2, fc["h"] / 2)
 
@@ -447,7 +478,7 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
                 c = cams[a]
                 uv, _ = project(v[ia] * (1 - tt[:, None]) + v[ib] * tt[:, None], c["R"], c["t"], c["f"],
                                 c["w"] / 2, c["h"] / 2)
-                loss = loss + W_SIL * (((uv - tgt) * nrm).sum(-1) * c["scale"]).pow(2).mean()
+                loss = loss + W_SIL * c["wv"] * (((uv - tgt) * nrm).sum(-1) * c["scale"]).pow(2).mean()
             uvf, _ = project(v[reg_t], fc["R"], fc["t"], fc["f"], fc["w"] / 2, fc["h"] / 2)
             loss = loss + W_FRONT * ((uvf - uv_front0) * fc["scale"]).pow(2).sum(-1).mean()
             Dm = D * 1000
@@ -478,4 +509,5 @@ def refine(verts, fitted: dict, lms: dict, inputs: dict, faces: np.ndarray | Non
         print(f"[nose_contour] güvenlik freni ({reason}): burun değiştirilmedi")
         out = verts.copy()
     return {"verts": out, "nose_region": region, "nose_max_mm": np.float32(disp.max()),
-            "nose_mean_mm": np.float32(disp[region].mean()), "nose_brake": np.int8(reason), "nose_tip_mm": np.float32(disp[tip_i]), **diag}
+            "nose_mean_mm": np.float32(disp[region].mean()), "nose_brake": np.int8(reason), "nose_tip_mm": np.float32(disp[tip_i]),
+            "nose_profiles": np.int8(len(prof)), **diag}

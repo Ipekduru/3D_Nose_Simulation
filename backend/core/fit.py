@@ -31,6 +31,13 @@ W_EXPR = 2e-2
 W_DEPTH = 1.0
 ITERS_CAM = 250
 ITERS_ALL = 450
+# Çene: 105'lik resmi eşlemede yok → çene boyu ortalama yüzden geliyor, kısa yüzde model çenesi %5–8 uzun
+# çıkıyordu. MediaPipe çene ucu + iki yanındaki 6 nokta → FLAME köşesi (MediaPipe standart yüz modeli FLAME
+# şablonuna 105 noktayla hizalanıp en yakın köşe, sonra kenarı güvenilir görünümlerde ince ayar).
+# Kameralar da bunlarla bulunur; yalnız yüz çevresi adımına eklemek ön/çapraz çelişkisinde kalıyordu.
+CHIN_MAP = {152: 3399, 148: 3397, 377: 3600, 176: 3393, 400: 3595, 149: 3392, 378: 3594}
+USE_CHIN = True
+CHIN_W = 6.0            # çene noktalarının ağırlığı (diğer noktalara göre)
 
 _EMB_CACHE: dict = {}
 
@@ -69,9 +76,21 @@ def _vertex_normals(v: np.ndarray, f: np.ndarray) -> np.ndarray:
     return vn / (np.linalg.norm(vn, axis=1, keepdims=True) + 1e-12)
 
 
+def _with_chin(emb):
+    """Resmi eşlemenin sonuna çene noktaları (köşe = barisentrik (1, 0, 0))."""
+    k = np.array(list(CHIN_MAP.values()), np.int64)
+    return emb_mod.Embedding(
+        mp_idx=np.concatenate([emb.mp_idx, np.array(list(CHIN_MAP), np.int64)]),
+        faces=np.concatenate([emb.faces, -np.ones(len(k), np.int64)]),
+        bary=np.concatenate([emb.bary, np.tile(np.array([[1, 0, 0]], np.float32), (len(k), 1))]),
+        vert_idx=np.concatenate([emb.vert_idx, np.stack([k, k, k], 1)]))
+
+
 def fit_multiview(lms: dict, flame) -> dict:
     dev = flame.device
     emb = _embedding(flame)
+    if USE_CHIN:
+        emb = _with_chin(emb)
     views = sorted({k[: -len("_pts")] for k in lms if k.endswith("_pts")})
     if not views:
         raise ValueError("Hiçbir fotoğrafta yüz bulunamadı")
@@ -139,6 +158,8 @@ def fit_multiview(lms: dict, flame) -> dict:
                 view = -pc / pc.norm(dim=1, keepdim=True)
                 cos = ((lmk_n @ R.T) * view).sum(-1)
                 c["w"] = ((cos - 0.05) / 0.3).clamp(0.0, 1.0)
+                if USE_CHIN:
+                    c["w"][-len(CHIN_MAP):] *= CHIN_W
 
     cam_params = [c["rot"] for c in cams.values()] + [c["t"] for c in cams.values()]
 
